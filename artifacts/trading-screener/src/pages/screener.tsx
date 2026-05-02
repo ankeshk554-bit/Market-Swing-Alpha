@@ -17,10 +17,14 @@ import { RsiBadge } from "@/components/rsi-badge";
 import {
   Play, Loader2, Filter, TrendingUp, TrendingDown, Minus,
   Activity, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown, BarChart2,
+  CheckCircle2, XCircle, MinusCircle, Info,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ScreenerChartPanel } from "@/components/screener-chart-panel";
 import { OrderDialog } from "@/components/order-dialog";
+import {
+  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
+} from "@/components/ui/tooltip";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -83,6 +87,176 @@ function ScoreBar({ score }: { score: number }) {
       </div>
       <span className="text-[10px] font-mono text-muted-foreground">{score > 0 ? "+" : ""}{score}</span>
     </div>
+  );
+}
+
+// ─── Score breakdown tooltip ─────────────────────────────────────────────────
+
+interface Factor {
+  label: string;
+  detail: string;
+  points: number;
+  icon: React.ReactNode;
+}
+
+function FactorRow({ label, detail, points, icon }: Factor) {
+  const pos = points > 0;
+  const neg = points < 0;
+  return (
+    <div className="flex items-center justify-between gap-3 py-1 border-b border-white/10 last:border-0">
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="shrink-0">{icon}</span>
+        <div className="min-w-0">
+          <p className="text-[11px] font-medium text-white leading-none">{label}</p>
+          <p className="text-[9px] text-white/60 mt-0.5 leading-none">{detail}</p>
+        </div>
+      </div>
+      <span className={`shrink-0 text-[11px] font-bold font-mono px-1.5 py-0.5 rounded ${
+        pos  ? "bg-emerald-500/30 text-emerald-300"
+        : neg ? "bg-rose-500/30 text-rose-300"
+        :       "bg-white/10 text-white/50"
+      }`}>
+        {pos ? "+" : ""}{points}
+      </span>
+    </div>
+  );
+}
+
+function ScoreBreakdown({ entry }: { entry: VWAPEntry & { isPullback?: boolean } }) {
+  const nearVwap = Math.abs(entry.distancePct) < 1.5;
+  const isPullback = !!(entry as any).isPullback;
+  const isMtfFull = entry.mtfAlignment === "FULL";
+
+  const factors: Factor[] = [
+    {
+      label: "Daily VWAP Position",
+      detail: entry.aboveVwap
+        ? `Price ₹${entry.currentPrice} is ${entry.distancePct.toFixed(2)}% above VWAP ₹${entry.vwap}`
+        : `Price ₹${entry.currentPrice} is ${Math.abs(entry.distancePct).toFixed(2)}% below VWAP ₹${entry.vwap}`,
+      points: entry.aboveVwap ? 2 : -2,
+      icon: entry.aboveVwap
+        ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+        : <XCircle className="h-3.5 w-3.5 text-rose-400" />,
+    },
+    {
+      label: "VWAP Slope",
+      detail: entry.slope === "rising"
+        ? "VWAP trending up over 5 sessions — bullish momentum"
+        : entry.slope === "falling"
+        ? "VWAP trending down over 5 sessions — bearish pressure"
+        : "VWAP flat over 5 sessions — no clear direction",
+      points: entry.slope === "rising" ? 1 : entry.slope === "falling" ? -1 : 0,
+      icon: entry.slope === "rising"
+        ? <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+        : entry.slope === "falling"
+        ? <TrendingDown className="h-3.5 w-3.5 text-rose-400" />
+        : <Minus className="h-3.5 w-3.5 text-slate-400" />,
+    },
+    {
+      label: "Order Flow Bias",
+      detail: `${entry.buyPressurePct.toFixed(0)}% estimated buying volume — ${
+        entry.orderFlowBias === "BUYING" ? "net accumulation"
+        : entry.orderFlowBias === "SELLING" ? "net distribution"
+        : "balanced supply/demand"
+      }`,
+      points: entry.orderFlowBias === "BUYING" ? 1 : entry.orderFlowBias === "SELLING" ? -1 : 0,
+      icon: entry.orderFlowBias === "BUYING"
+        ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+        : entry.orderFlowBias === "SELLING"
+        ? <XCircle className="h-3.5 w-3.5 text-rose-400" />
+        : <MinusCircle className="h-3.5 w-3.5 text-slate-400" />,
+    },
+    {
+      label: "VWAP Proximity",
+      detail: nearVwap
+        ? `Only ${Math.abs(entry.distancePct).toFixed(2)}% from VWAP — ideal pullback zone`
+        : `${Math.abs(entry.distancePct).toFixed(2)}% from VWAP — extended from key level`,
+      points: nearVwap ? 1 : 0,
+      icon: nearVwap
+        ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+        : <MinusCircle className="h-3.5 w-3.5 text-slate-400" />,
+    },
+    {
+      label: "Pullback Setup",
+      detail: isPullback
+        ? `Classic VWAP support retest (0–2.5% above) with rising slope & buying flow`
+        : `No pullback pattern — price not in retest zone`,
+      points: isPullback ? 1 : 0,
+      icon: isPullback
+        ? <CheckCircle2 className="h-3.5 w-3.5 text-amber-400" />
+        : <MinusCircle className="h-3.5 w-3.5 text-slate-400" />,
+    },
+    {
+      label: "MTF Alignment Bonus",
+      detail: isMtfFull
+        ? `Above Daily + Weekly + Monthly VWAP — strongest confluence`
+        : `${entry.mtfScore}/3 timeframes aligned — partial confluence only`,
+      points: isMtfFull ? 1 : 0,
+      icon: isMtfFull
+        ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300" />
+        : <MinusCircle className="h-3.5 w-3.5 text-slate-400" />,
+    },
+  ];
+
+  const total = factors.reduce((s, f) => s + f.points, 0);
+  const barPct = Math.max(0, Math.min(100, ((total + 4) / 9) * 100));
+  const barColor = total >= 3 ? "bg-emerald-400" : total >= 1 ? "bg-emerald-600" : total >= -1 ? "bg-blue-500" : total >= -3 ? "bg-amber-500" : "bg-rose-500";
+
+  return (
+    <div className="w-64 space-y-0">
+      <div className="flex items-center gap-1.5 pb-2 mb-1 border-b border-white/15">
+        <Info className="h-3 w-3 text-white/60" />
+        <span className="text-[10px] font-semibold text-white/80 uppercase tracking-wide">Entry Confluence</span>
+        <span className="ml-auto text-[10px] font-mono font-bold text-white">
+          {total > 0 ? "+" : ""}{total} / max 6
+        </span>
+      </div>
+      {factors.map(f => <FactorRow key={f.label} {...f} />)}
+      <div className="pt-2 mt-1 border-t border-white/15 space-y-1.5">
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="text-white/60">Overall score</span>
+          <span className={`font-bold font-mono ${
+            total >= 3 ? "text-emerald-300"
+            : total >= 0 ? "text-blue-300"
+            : "text-rose-300"
+          }`}>{total > 0 ? "+" : ""}{total}</span>
+        </div>
+        <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
+          <div className={`h-full rounded-full ${barColor}`} style={{ width: `${barPct}%` }} />
+        </div>
+        <p className="text-[9px] text-white/40 leading-tight">
+          Hover each factor for detail. Score drives table sort order.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function ScoreCell({ entry }: { entry: VWAPEntry }) {
+  const score = entry.score;
+  const pct = Math.max(0, Math.min(100, ((score + 4) / 9) * 100));
+  const color = score >= 3 ? "bg-emerald-400" : score >= 1 ? "bg-emerald-600" : score >= -1 ? "bg-blue-500" : score >= -3 ? "bg-amber-500" : "bg-rose-500";
+
+  return (
+    <Tooltip delayDuration={200}>
+      <TooltipTrigger asChild>
+        <div className="flex items-center gap-1.5 cursor-help group">
+          <div className="w-16 h-1.5 bg-muted rounded-full overflow-hidden group-hover:ring-1 group-hover:ring-primary/30 transition-all">
+            <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
+          </div>
+          <span className="text-[10px] font-mono text-muted-foreground">
+            {score > 0 ? "+" : ""}{score}
+          </span>
+          <Info className="h-2.5 w-2.5 text-muted-foreground/40 group-hover:text-primary/60 transition-colors" />
+        </div>
+      </TooltipTrigger>
+      <TooltipContent
+        side="left"
+        className="bg-popover border border-border text-foreground p-3 shadow-2xl max-w-none"
+      >
+        <ScoreBreakdown entry={entry} />
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -473,6 +647,7 @@ export default function Screener() {
 
         {/* ── VWAP Scan Tab ─────────────────────────────────────────────── */}
         <TabsContent value="vwap-scan" className="mt-4">
+          <TooltipProvider>
           <div className="space-y-4">
             {/* Summary stats */}
             {vwapScan && (() => {
@@ -642,7 +817,7 @@ export default function Screener() {
                             </TableCell>
                             <TableCell><BiasChip bias={entry.orderFlowBias} /></TableCell>
                             <TableCell><VwapSignalBadge signal={entry.vwapSignal} /></TableCell>
-                            <TableCell><ScoreBar score={entry.score} /></TableCell>
+                            <TableCell><ScoreCell entry={entry} /></TableCell>
                             <TableCell onClick={e => e.stopPropagation()}>
                               <MTFDots entry={entry} />
                             </TableCell>
@@ -683,6 +858,7 @@ export default function Screener() {
               </div>
             </Card>
           </div>
+          </TooltipProvider>
         </TabsContent>
       </Tabs>
 
