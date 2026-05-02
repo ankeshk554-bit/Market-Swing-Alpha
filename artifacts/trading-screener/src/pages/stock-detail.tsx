@@ -1,30 +1,31 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { useGetStock, useAddToWatchlist } from "@workspace/api-client-react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "wouter";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PriceChange } from "@/components/price-change";
 import { RsiBadge } from "@/components/rsi-badge";
-import { BookmarkPlus, Loader2, ArrowLeft, TrendingUp, TrendingDown, Minus, ExternalLink, Newspaper, Clock } from "lucide-react";
+import {
+  BookmarkPlus, Loader2, ArrowLeft, ExternalLink,
+  Newspaper, Clock, Activity, BarChart3, TrendingUp, TrendingDown, Minus
+} from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "wouter";
 import {
-  ComposedChart,
-  Line,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
+  ComposedChart, BarChart,
+  Line, Bar, Area,
+  XAxis, YAxis, CartesianGrid,
   Tooltip as RechartsTooltip,
-  ResponsiveContainer,
-  Cell
-} from 'recharts';
+  ResponsiveContainer, Cell, ReferenceLine,
+} from "recharts";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+// ─── Types ────────────────────────────────────────────────────────────────────
 
 interface NewsArticle {
   uuid: string; title: string; publisher: string; link: string;
@@ -37,6 +38,24 @@ interface NewsData {
   fetchedAt: string;
 }
 
+interface OFBar {
+  date: string; close: number;
+  vwap: number; vwapUpper1: number; vwapLower1: number; vwapUpper2: number; vwapLower2: number;
+  avwapPeriodLow: number | null; avwapSwingLow: number | null;
+  buyVolume: number; sellVolume: number; delta: number; cumulativeDelta: number;
+}
+interface VolumeBucket { priceLow: number; priceHigh: number; priceMid: number; volume: number; isPoc: boolean; isValueArea: boolean; }
+interface OrderFlowData {
+  vwap: { current: number; upper1: number; lower1: number; upper2: number; lower2: number; distancePct: number; aboveVwap: boolean; slope: string };
+  avwapPeriodLow: { anchorDate: string; current: number | null; distancePct: number | null; aboveAvwap: boolean | null };
+  avwapSwingLow: { anchorDate: string; current: number | null; distancePct: number | null; aboveAvwap: boolean | null };
+  bars: OFBar[];
+  volumeProfile: VolumeBucket[];
+  metrics: { totalBuyVolume: number; totalSellVolume: number; totalDelta: number; buyPressurePct: number; vwapSignal: string; orderFlowBias: string };
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
 function timeAgo(iso: string): string {
   const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
   if (diff < 60) return `${diff}s ago`;
@@ -44,18 +63,71 @@ function timeAgo(iso: string): string {
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
   return `${Math.floor(diff / 86400)}d ago`;
 }
-
 function sentimentColor(label: string) {
   return label === "BULLISH" ? "text-emerald-400" : label === "BEARISH" ? "text-rose-400" : "text-slate-400";
 }
 function sentimentBorderColor(label: string) {
   return label === "BULLISH" ? "border-l-emerald-500" : label === "BEARISH" ? "border-l-rose-500" : "border-l-slate-600";
 }
+function fmtVol(v: number) {
+  if (Math.abs(v) >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (Math.abs(v) >= 1_000) return `${(v / 1_000).toFixed(0)}K`;
+  return `${v}`;
+}
+function biasColor(bias: string) {
+  return bias === "BUYING" ? "text-emerald-400" : bias === "SELLING" ? "text-rose-400" : "text-slate-400";
+}
+function slopeIcon(slope: string) {
+  return slope === "rising" ? <TrendingUp className="h-3 w-3 text-emerald-400 inline ml-1" />
+    : slope === "falling" ? <TrendingDown className="h-3 w-3 text-rose-400 inline ml-1" />
+    : <Minus className="h-3 w-3 text-slate-400 inline ml-1" />;
+}
+
+// ─── Custom chart tooltip ─────────────────────────────────────────────────────
+
+function PriceTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  const d = payload[0].payload;
+  return (
+    <div className="bg-popover border border-border p-3 rounded-md shadow-lg text-xs font-mono space-y-1">
+      <p className="font-bold text-foreground mb-1">{label}</p>
+      <div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
+        <span className="text-muted-foreground">O:</span><span className={d.close >= d.open ? "text-green-400" : "text-red-400"}>{d.open?.toFixed(2)}</span>
+        <span className="text-muted-foreground">H:</span><span className="text-foreground">{d.high?.toFixed(2)}</span>
+        <span className="text-muted-foreground">L:</span><span className="text-foreground">{d.low?.toFixed(2)}</span>
+        <span className="text-muted-foreground">C:</span><span className={d.close >= d.open ? "text-green-400" : "text-red-400"}>{d.close?.toFixed(2)}</span>
+        <span className="text-muted-foreground">V:</span><span className="text-foreground">{fmtVol(d.volume ?? 0)}</span>
+        {d.vwap != null && <><span className="text-purple-400">VWAP:</span><span className="text-purple-400">₹{d.vwap?.toFixed(2)}</span></>}
+        {d.avwapPeriodLow != null && <><span className="text-orange-400">AVWAP-L:</span><span className="text-orange-400">₹{d.avwapPeriodLow?.toFixed(2)}</span></>}
+        {d.avwapSwingLow != null && <><span className="text-cyan-400">AVWAP-S:</span><span className="text-cyan-400">₹{d.avwapSwingLow?.toFixed(2)}</span></>}
+      </div>
+    </div>
+  );
+}
+
+function DeltaTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  const d = payload[0].payload;
+  return (
+    <div className="bg-popover border border-border p-2 rounded-md shadow-lg text-xs font-mono space-y-0.5">
+      <p className="font-bold text-foreground">{label}</p>
+      <p><span className="text-emerald-400">Buy: </span>{fmtVol(d.buyVolume)}</p>
+      <p><span className="text-rose-400">Sell: </span>{fmtVol(d.sellVolume)}</p>
+      <p><span className={d.delta >= 0 ? "text-emerald-400" : "text-rose-400"}>Delta: </span>{d.delta >= 0 ? "+" : ""}{fmtVol(d.delta)}</p>
+    </div>
+  );
+}
+
+// ─── Main component ───────────────────────────────────────────────────────────
 
 export default function StockDetail() {
   const { symbol } = useParams<{ symbol: string }>();
-  const [period, setPeriod] = useState<"1mo"|"3mo"|"6mo"|"1y">("3mo");
-  
+  const [period, setPeriod] = useState<"1mo" | "3mo" | "6mo" | "1y">("3mo");
+  const [showVwap, setShowVwap] = useState(true);
+  const [showAvwapPL, setShowAvwapPL] = useState(true);
+  const [showAvwapSL, setShowAvwapSL] = useState(false);
+  const [showBands, setShowBands] = useState(false);
+
   const { data, isLoading } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol } });
   const addToWatchlistMutation = useAddToWatchlist();
 
@@ -63,74 +135,88 @@ export default function StockDetail() {
     queryKey: ["news-stock", symbol],
     queryFn: async () => {
       const r = await fetch(`${BASE}/api/news/${symbol}`);
-      if (!r.ok) throw new Error("Failed to fetch news");
+      if (!r.ok) throw new Error("Failed");
       return r.json();
     },
     enabled: !!symbol,
     staleTime: 15 * 60 * 1000,
   });
 
+  const { data: ofData, isLoading: ofLoading } = useQuery<OrderFlowData>({
+    queryKey: ["orderflow", symbol, period],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/stocks/${symbol}/orderflow?period=${period}`);
+      if (!r.ok) throw new Error("Failed");
+      return r.json();
+    },
+    enabled: !!symbol,
+    staleTime: 10 * 60 * 1000,
+  });
+
   const handleAddToWatchlist = () => {
     if (!symbol) return;
     addToWatchlistMutation.mutate({ data: { symbol } }, {
       onSuccess: () => toast.success(`${symbol} added to watchlist`),
-      onError: () => toast.error("Failed to add to watchlist")
+      onError: () => toast.error("Failed to add to watchlist"),
     });
   };
 
-  if (isLoading) {
-    return (
-      <div className="space-y-6">
-        <Skeleton className="h-8 w-32" />
-        <Skeleton className="h-[400px] w-full" />
-      </div>
-    );
-  }
+  // Merge price bars with VWAP/orderflow data by date
+  const chartData = useMemo(() => {
+    if (!data) return [];
+    const ofByDate = new Map<string, OFBar>();
+    (ofData?.bars ?? []).forEach(b => ofByDate.set(b.date, b));
+    return data.history.map(d => {
+      const dateStr = d.date.split("T")[0];
+      const of = ofByDate.get(dateStr);
+      return {
+        ...d, dateStr,
+        bodyStart: Math.min(d.open, d.close),
+        bodyEnd: Math.max(d.open, d.close),
+        isBullish: d.close >= d.open,
+        vwap: of?.vwap ?? null,
+        vwapUpper1: of?.vwapUpper1 ?? null,
+        vwapLower1: of?.vwapLower1 ?? null,
+        vwapUpper2: of?.vwapUpper2 ?? null,
+        vwapLower2: of?.vwapLower2 ?? null,
+        avwapPeriodLow: of?.avwapPeriodLow ?? null,
+        avwapSwingLow: of?.avwapSwingLow ?? null,
+        delta: of?.delta ?? null,
+        cumulativeDelta: of?.cumulativeDelta ?? null,
+        buyVolume: of?.buyVolume ?? null,
+        sellVolume: of?.sellVolume ?? null,
+      };
+    });
+  }, [data, ofData]);
 
+  const minLow = useMemo(() => chartData.length ? Math.min(...chartData.map(d => d.low)) * 0.98 : 0, [chartData]);
+  const maxHigh = useMemo(() => chartData.length ? Math.max(...chartData.map(d => d.high)) * 1.02 : 0, [chartData]);
+
+  // Volume profile sorted low→high for chart display
+  const volProfileData = useMemo(() =>
+    (ofData?.volumeProfile ?? []).slice().sort((a, b) => a.priceMid - b.priceMid),
+    [ofData]
+  );
+  const maxProfileVol = useMemo(() => Math.max(...volProfileData.map(b => b.volume), 1), [volProfileData]);
+
+  if (isLoading) return (
+    <div className="space-y-6">
+      <Skeleton className="h-8 w-32" />
+      <Skeleton className="h-[400px] w-full" />
+    </div>
+  );
   if (!data) return <div>Stock not found</div>;
 
   const stock = data.stock;
-  
-  // Custom tooltip for the chart
-  const CustomTooltip = ({ active, payload, label }: any) => {
-    if (active && payload && payload.length) {
-      const data = payload[0].payload;
-      return (
-        <div className="bg-popover border border-border p-3 rounded-md shadow-lg text-sm font-mono">
-          <p className="font-bold mb-2 text-foreground">{label}</p>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-            <span className="text-muted-foreground">O:</span> <span className={data.close >= data.open ? "text-green-500" : "text-red-500"}>{data.open.toFixed(2)}</span>
-            <span className="text-muted-foreground">H:</span> <span className="text-foreground">{data.high.toFixed(2)}</span>
-            <span className="text-muted-foreground">L:</span> <span className="text-foreground">{data.low.toFixed(2)}</span>
-            <span className="text-muted-foreground">C:</span> <span className={data.close >= data.open ? "text-green-500" : "text-red-500"}>{data.close.toFixed(2)}</span>
-            <span className="text-muted-foreground">V:</span> <span className="text-foreground">{(data.volume / 1000).toFixed(0)}k</span>
-          </div>
-        </div>
-      );
-    }
-    return null;
-  };
-
-  // Data preparation for chart: Recharts doesn't have Candlestick natively. 
-  // We'll use a Bar chart where we simulate it with custom shapes or just use Bar for body and error bars for wicks.
-  // For simplicity and stability in this environment, we map to simple line or customized bar.
-  // Actually, we can use Bar for the open-close difference.
-  const chartData = data.history.map(d => ({
-    ...d,
-    bodyStart: Math.min(d.open, d.close),
-    bodyEnd: Math.max(d.open, d.close),
-    isBullish: d.close >= d.open,
-    dateStr: d.date.split('T')[0]
-  }));
-
-  // Min/Max for Y axis
-  const minLow = Math.min(...chartData.map(d => d.low)) * 0.98;
-  const maxHigh = Math.max(...chartData.map(d => d.high)) * 1.02;
+  const vwap = ofData?.vwap;
+  const metrics = ofData?.metrics;
 
   return (
     <div className="space-y-6 pb-20">
       <div className="flex items-center text-sm text-muted-foreground mb-4">
-        <Link href="/stocks" className="hover:text-primary flex items-center"><ArrowLeft className="h-4 w-4 mr-1"/> Back to list</Link>
+        <Link href="/stocks" className="hover:text-primary flex items-center">
+          <ArrowLeft className="h-4 w-4 mr-1" /> Back to list
+        </Link>
       </div>
 
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -147,7 +233,6 @@ export default function StockDetail() {
           </div>
           <p className="text-muted-foreground mt-1">{stock.name}</p>
         </div>
-
         <div className="flex items-center gap-4">
           <div className="text-right">
             <div className="text-3xl font-bold font-mono">₹{stock.currentPrice.toFixed(2)}</div>
@@ -162,95 +247,258 @@ export default function StockDetail() {
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
         <div className="lg:col-span-3 space-y-6">
+
+          {/* ── Price Chart ─────────────────────────────────────────────── */}
           <Card>
-            <CardHeader className="py-4 border-b flex flex-row items-center justify-between">
-              <CardTitle className="text-lg">Price Chart</CardTitle>
-              <div className="flex gap-2">
-                {(["1mo", "3mo", "6mo", "1y"] as const).map(p => (
-                  <Button 
-                    key={p} 
-                    variant={period === p ? "default" : "ghost"} 
-                    size="sm" 
-                    onClick={() => setPeriod(p)}
-                    className="h-7 px-3 text-xs"
-                  >
-                    {p}
-                  </Button>
-                ))}
+            <CardHeader className="py-4 border-b">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-base">Price Chart</span>
+                  {/* VWAP overlays toggles */}
+                  <div className="flex items-center gap-1 ml-2">
+                    <button
+                      onClick={() => setShowVwap(v => !v)}
+                      className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showVwap ? "bg-purple-500/20 text-purple-400 border-purple-500/40" : "text-muted-foreground border-border"}`}
+                    >VWAP</button>
+                    <button
+                      onClick={() => setShowAvwapPL(v => !v)}
+                      className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showAvwapPL ? "bg-orange-500/20 text-orange-400 border-orange-500/40" : "text-muted-foreground border-border"}`}
+                    >AVWAP-L</button>
+                    <button
+                      onClick={() => setShowAvwapSL(v => !v)}
+                      className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showAvwapSL ? "bg-cyan-500/20 text-cyan-400 border-cyan-500/40" : "text-muted-foreground border-border"}`}
+                    >AVWAP-S</button>
+                    <button
+                      onClick={() => setShowBands(v => !v)}
+                      className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showBands ? "bg-purple-500/10 text-purple-300 border-purple-500/30" : "text-muted-foreground border-border"}`}
+                    >±σ</button>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  {(["1mo", "3mo", "6mo", "1y"] as const).map(p => (
+                    <Button key={p} variant={period === p ? "default" : "ghost"} size="sm"
+                      onClick={() => setPeriod(p)} className="h-7 px-3 text-xs">{p}</Button>
+                  ))}
+                </div>
+              </div>
+              {/* Legend */}
+              <div className="flex items-center gap-4 mt-2 text-[10px] text-muted-foreground flex-wrap">
+                {showVwap && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-purple-500"></span>VWAP</span>}
+                {showAvwapPL && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-orange-500"></span>AVWAP (Period Low)</span>}
+                {showAvwapSL && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-cyan-500"></span>AVWAP (Swing Low)</span>}
+                {showBands && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 border-t border-dashed border-purple-500/50"></span>VWAP ±1σ / ±2σ</span>}
               </div>
             </CardHeader>
-            <CardContent className="pt-6">
-              <div className="h-[400px] w-full">
+            <CardContent className="pt-4">
+              <div className="h-[380px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
+                  <ComposedChart data={chartData} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                    <XAxis 
-                      dataKey="dateStr" 
-                      tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-                      tickLine={false}
-                      axisLine={false}
-                      minTickGap={30}
-                    />
-                    <YAxis 
-                      domain={[minLow, maxHigh]} 
-                      tickFormatter={(val) => `₹${val.toFixed(0)}`}
-                      tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-                      tickLine={false}
-                      axisLine={false}
-                      orientation="right"
-                    />
-                    <RechartsTooltip content={<CustomTooltip />} />
-                    
-                    {/* EMA Lines */}
-                    <Line type="monotone" dataKey="close" stroke="transparent" dot={false} activeDot={false} />
-                    
-                    {/* Fake Candlestick via Bar where we just show high/low as error-bar-like or just color coding the close line */}
-                    {/* Recharts lacks native Candlestick, we'll plot a bar chart spanning from open to close */}
-                    <Bar dataKey="bodyEnd" barSize={8}>
-                      {chartData.map((entry, index) => (
-                        <Cell 
-                          key={`cell-${index}`} 
-                          fill={entry.isBullish ? 'rgb(34, 197, 94)' : 'rgb(239, 68, 68)'} 
-                        />
+                    <XAxis dataKey="dateStr" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+                      tickLine={false} axisLine={false} minTickGap={30} />
+                    <YAxis domain={[minLow, maxHigh]}
+                      tickFormatter={(v) => `₹${v.toFixed(0)}`}
+                      tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+                      tickLine={false} axisLine={false} orientation="right" />
+                    <RechartsTooltip content={<PriceTooltip />} />
+
+                    {/* Candle bars */}
+                    <Bar dataKey="bodyEnd" barSize={6}>
+                      {chartData.map((entry, i) => (
+                        <Cell key={`c-${i}`} fill={entry.isBullish ? "rgb(34,197,94)" : "rgb(239,68,68)"} />
                       ))}
                     </Bar>
+
+                    {/* VWAP bands (±2σ) */}
+                    {showBands && showVwap && (
+                      <>
+                        <Line type="monotone" dataKey="vwapUpper2" stroke="rgba(139,92,246,0.2)" dot={false} strokeWidth={1} strokeDasharray="2 4" activeDot={false} connectNulls />
+                        <Line type="monotone" dataKey="vwapLower2" stroke="rgba(139,92,246,0.2)" dot={false} strokeWidth={1} strokeDasharray="2 4" activeDot={false} connectNulls />
+                        <Line type="monotone" dataKey="vwapUpper1" stroke="rgba(139,92,246,0.35)" dot={false} strokeWidth={1} strokeDasharray="3 3" activeDot={false} connectNulls />
+                        <Line type="monotone" dataKey="vwapLower1" stroke="rgba(139,92,246,0.35)" dot={false} strokeWidth={1} strokeDasharray="3 3" activeDot={false} connectNulls />
+                      </>
+                    )}
+
+                    {/* VWAP line */}
+                    {showVwap && (
+                      <Line type="monotone" dataKey="vwap" stroke="#a78bfa" dot={false} strokeWidth={2} activeDot={false} connectNulls />
+                    )}
+
+                    {/* AVWAP – Period Low */}
+                    {showAvwapPL && (
+                      <Line type="monotone" dataKey="avwapPeriodLow" stroke="#fb923c" dot={false} strokeWidth={1.5} strokeDasharray="6 3" activeDot={false} connectNulls={false} />
+                    )}
+
+                    {/* AVWAP – Swing Low */}
+                    {showAvwapSL && (
+                      <Line type="monotone" dataKey="avwapSwingLow" stroke="#22d3ee" dot={false} strokeWidth={1.5} strokeDasharray="6 3" activeDot={false} connectNulls={false} />
+                    )}
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
             </CardContent>
           </Card>
 
+          {/* ── Order Flow Panel ─────────────────────────────────────────── */}
           <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">Trade Analysis</CardTitle>
+            <CardHeader className="pb-2 border-b">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-primary" />
+                  <span className="font-semibold text-base">Order Flow & Volume Analysis</span>
+                </div>
+                {metrics && (
+                  <div className="flex items-center gap-3 text-xs">
+                    <span className="text-emerald-400 font-mono">Buy {metrics.buyPressurePct.toFixed(0)}%</span>
+                    <span className="text-rose-400 font-mono">Sell {(100 - metrics.buyPressurePct).toFixed(0)}%</span>
+                    <span className={`font-bold uppercase ${biasColor(metrics.orderFlowBias)}`}>{metrics.orderFlowBias}</span>
+                  </div>
+                )}
+              </div>
             </CardHeader>
+            <CardContent className="pt-4">
+              {ofLoading ? (
+                <div className="space-y-2">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-16" />)}</div>
+              ) : !ofData ? (
+                <div className="text-center py-8 text-sm text-muted-foreground">Order flow data unavailable</div>
+              ) : (
+                <Tabs defaultValue="delta">
+                  <TabsList className="mb-4">
+                    <TabsTrigger value="delta" className="text-xs gap-1.5"><BarChart3 className="h-3 w-3" />Volume Delta</TabsTrigger>
+                    <TabsTrigger value="cumdelta" className="text-xs gap-1.5"><Activity className="h-3 w-3" />Cumulative Delta</TabsTrigger>
+                    <TabsTrigger value="profile" className="text-xs gap-1.5"><BarChart3 className="h-3 w-3" />Volume Profile</TabsTrigger>
+                  </TabsList>
+
+                  {/* Volume Delta */}
+                  <TabsContent value="delta">
+                    <p className="text-xs text-muted-foreground mb-3">
+                      Estimated buying vs selling pressure per bar. Green = net buying, Red = net selling.
+                      Calculated as: Buy Vol = V × (C−L)/(H−L)
+                    </p>
+                    <div className="h-[260px]">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart data={chartData} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                          <XAxis dataKey="dateStr" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                            tickLine={false} axisLine={false} minTickGap={30} />
+                          <YAxis tickFormatter={fmtVol} tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                            tickLine={false} axisLine={false} orientation="right" />
+                          <RechartsTooltip content={<DeltaTooltip />} />
+                          <ReferenceLine y={0} stroke="hsl(var(--border))" strokeWidth={1} />
+                          <Bar dataKey="delta" barSize={5}>
+                            {chartData.map((entry, i) => (
+                              <Cell key={`d-${i}`} fill={(entry.delta ?? 0) >= 0 ? "rgba(34,197,94,0.75)" : "rgba(239,68,68,0.75)"} />
+                            ))}
+                          </Bar>
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </TabsContent>
+
+                  {/* Cumulative Delta */}
+                  <TabsContent value="cumdelta">
+                    <p className="text-xs text-muted-foreground mb-3">
+                      Running total of volume delta. Rising = sustained buying pressure. Divergence from price = potential reversal signal.
+                    </p>
+                    <div className="h-[260px]">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart data={chartData} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
+                          <XAxis dataKey="dateStr" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                            tickLine={false} axisLine={false} minTickGap={30} />
+                          <YAxis tickFormatter={fmtVol} tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                            tickLine={false} axisLine={false} orientation="right" />
+                          <RechartsTooltip
+                            formatter={(val: number) => [`${val >= 0 ? "+" : ""}${fmtVol(val)}`, "Cum. Delta"]}
+                            labelFormatter={(l) => l}
+                            contentStyle={{ background: "hsl(var(--popover))", border: "1px solid hsl(var(--border))", borderRadius: 6, fontSize: 11 }}
+                          />
+                          <ReferenceLine y={0} stroke="hsl(var(--border))" strokeWidth={1} />
+                          <defs>
+                            <linearGradient id="cdGradient" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#a78bfa" stopOpacity={0.3} />
+                              <stop offset="95%" stopColor="#a78bfa" stopOpacity={0.02} />
+                            </linearGradient>
+                          </defs>
+                          <Area type="monotone" dataKey="cumulativeDelta" stroke="#a78bfa" strokeWidth={2}
+                            fill="url(#cdGradient)" dot={false} connectNulls />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </TabsContent>
+
+                  {/* Volume Profile */}
+                  <TabsContent value="profile">
+                    <p className="text-xs text-muted-foreground mb-3">
+                      Volume distribution across price levels. <span className="text-amber-400">■ POC</span> = highest volume node.{" "}
+                      <span className="text-blue-400">■ Value Area</span> = 70% of total volume. Support/resistance clusters here.
+                    </p>
+                    <div className="h-[340px]">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={volProfileData}
+                          layout="vertical"
+                          margin={{ top: 5, right: 20, left: 55, bottom: 5 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="hsl(var(--border))" />
+                          <XAxis type="number" tickFormatter={fmtVol}
+                            tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10 }}
+                            tickLine={false} axisLine={false} />
+                          <YAxis type="category" dataKey="priceMid"
+                            tickFormatter={(v) => `₹${parseFloat(v).toFixed(0)}`}
+                            tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 9 }}
+                            tickLine={false} axisLine={false} width={50} />
+                          <RechartsTooltip
+                            formatter={(val: number, _: string, props: any) => {
+                              const bucket = props.payload;
+                              const pct = ((val / maxProfileVol) * 100).toFixed(0);
+                              return [`${fmtVol(val)} (${pct}%)`, bucket.isPoc ? "POC" : bucket.isValueArea ? "Value Area" : "Volume"];
+                            }}
+                            labelFormatter={(v) => `₹${parseFloat(v).toFixed(2)}`}
+                            contentStyle={{ background: "hsl(var(--popover))", border: "1px solid hsl(var(--border))", borderRadius: 6, fontSize: 11 }}
+                          />
+                          <Bar dataKey="volume" barSize={10} radius={[0, 2, 2, 0]}>
+                            {volProfileData.map((b, i) => (
+                              <Cell key={`vp-${i}`}
+                                fill={b.isPoc ? "#f59e0b" : b.isValueArea ? "rgba(96,165,250,0.65)" : "rgba(100,116,139,0.45)"}
+                              />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </TabsContent>
+                </Tabs>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* ── Trade Analysis ───────────────────────────────────────────── */}
+          <Card>
+            <CardHeader><span className="font-semibold text-base">Trade Analysis</span></CardHeader>
             <CardContent>
               {data.analysis ? (
-                <div className="prose dark:prose-invert max-w-none text-sm text-muted-foreground whitespace-pre-wrap">
-                  {data.analysis}
-                </div>
+                <div className="text-sm text-muted-foreground whitespace-pre-wrap">{data.analysis}</div>
               ) : (
                 <div className="text-sm text-muted-foreground text-center py-8">
-                  No specific trade setup detected for this stock currently.
+                  No high-conviction swing setup detected currently. Monitor for RSI extremes or EMA crossovers.
                 </div>
               )}
             </CardContent>
           </Card>
 
-          {/* News & Sentiment */}
+          {/* ── News & Sentiment ─────────────────────────────────────────── */}
           <Card>
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between">
-                <CardTitle className="text-lg flex items-center gap-2">
+                <div className="flex items-center gap-2 font-semibold text-base">
                   <Newspaper className="h-4 w-4 text-primary" /> News & Sentiment
-                </CardTitle>
+                </div>
                 {newsData?.aggregate && (
                   <span className={`text-sm font-bold px-2.5 py-0.5 rounded-full border ${
-                    newsData.aggregate.label === "BULLISH"
-                      ? "bg-emerald-950/60 text-emerald-400 border-emerald-500/30"
-                      : newsData.aggregate.label === "BEARISH"
-                      ? "bg-rose-950/60 text-rose-400 border-rose-500/30"
-                      : "bg-slate-800/60 text-slate-400 border-slate-600/30"
+                    newsData.aggregate.label === "BULLISH" ? "bg-emerald-950/60 text-emerald-400 border-emerald-500/30"
+                    : newsData.aggregate.label === "BEARISH" ? "bg-rose-950/60 text-rose-400 border-rose-500/30"
+                    : "bg-slate-800/60 text-slate-400 border-slate-600/30"
                   }`}>
                     {newsData.aggregate.label} {newsData.aggregate.overall > 0 ? "+" : ""}{newsData.aggregate.overall.toFixed(0)}
                   </span>
@@ -286,11 +534,11 @@ export default function StockDetail() {
                           </div>
                           {(s.matchedBullish.length > 0 || s.matchedBearish.length > 0) && (
                             <div className="flex flex-wrap gap-1 mt-1">
-                              {s.matchedBullish.slice(0, 2).map(kw => (
-                                <span key={kw} className="text-[9px] bg-emerald-950/50 text-emerald-400 border border-emerald-500/20 rounded px-1">{kw}</span>
+                              {s.matchedBullish.slice(0, 2).map((kw, ki) => (
+                                <span key={`b-${ki}`} className="text-[9px] bg-emerald-950/50 text-emerald-400 border border-emerald-500/20 rounded px-1">{kw}</span>
                               ))}
-                              {s.matchedBearish.slice(0, 2).map(kw => (
-                                <span key={kw} className="text-[9px] bg-rose-950/50 text-rose-400 border border-rose-500/20 rounded px-1">{kw}</span>
+                              {s.matchedBearish.slice(0, 2).map((kw, ki) => (
+                                <span key={`br-${ki}`} className="text-[9px] bg-rose-950/50 text-rose-400 border border-rose-500/20 rounded px-1">{kw}</span>
                               ))}
                             </div>
                           )}
@@ -308,48 +556,132 @@ export default function StockDetail() {
               )}
               {(newsData?.articles.length ?? 0) > 0 && (
                 <div className="pt-1">
-                  <Link href="/news" className="text-xs text-primary hover:underline flex items-center gap-1">
-                    View all news & sentiment →
-                  </Link>
+                  <Link href="/news" className="text-xs text-primary hover:underline">View all news & sentiment →</Link>
                 </div>
               )}
             </CardContent>
           </Card>
         </div>
 
+        {/* ── Right Sidebar ─────────────────────────────────────────────── */}
         <div className="space-y-6">
+
+          {/* Key Levels */}
           <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">Key Levels</CardTitle>
-            </CardHeader>
+            <CardHeader><span className="font-semibold text-base">Key Levels</span></CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex justify-between items-center border-b pb-2">
-                <span className="text-muted-foreground text-sm">Target</span>
-                <span className="font-mono font-bold text-green-500">{data.targetPrice ? `₹${data.targetPrice.toFixed(2)}` : '-'}</span>
-              </div>
-              <div className="flex justify-between items-center border-b pb-2">
-                <span className="text-muted-foreground text-sm">Support</span>
-                <span className="font-mono font-medium">{data.supportLevel ? `₹${data.supportLevel.toFixed(2)}` : '-'}</span>
-              </div>
-              <div className="flex justify-between items-center border-b pb-2">
-                <span className="text-muted-foreground text-sm">Resistance</span>
-                <span className="font-mono font-medium">{data.resistanceLevel ? `₹${data.resistanceLevel.toFixed(2)}` : '-'}</span>
-              </div>
-              <div className="flex justify-between items-center border-b pb-2">
-                <span className="text-muted-foreground text-sm">Stop Loss</span>
-                <span className="font-mono font-bold text-red-500">{data.stopLoss ? `₹${data.stopLoss.toFixed(2)}` : '-'}</span>
-              </div>
+              {[
+                { label: "Target", val: data.targetPrice, color: "text-green-500" },
+                { label: "Support", val: data.supportLevel, color: "" },
+                { label: "Resistance", val: data.resistanceLevel, color: "" },
+                { label: "Stop Loss", val: data.stopLoss, color: "text-red-500" },
+              ].map(({ label, val, color }) => (
+                <div key={label} className="flex justify-between items-center border-b pb-2 last:border-0 last:pb-0">
+                  <span className="text-muted-foreground text-sm">{label}</span>
+                  <span className={`font-mono font-bold text-sm ${color}`}>{val ? `₹${val.toFixed(2)}` : "—"}</span>
+                </div>
+              ))}
               <div className="flex justify-between items-center">
                 <span className="text-muted-foreground text-sm">Risk/Reward</span>
-                <span className="font-mono font-medium text-primary">{data.riskRewardRatio ? `1:${data.riskRewardRatio.toFixed(1)}` : '-'}</span>
+                <span className="font-mono font-medium text-primary text-sm">
+                  {data.riskRewardRatio ? `1:${data.riskRewardRatio.toFixed(1)}` : "—"}
+                </span>
               </div>
             </CardContent>
           </Card>
 
+          {/* VWAP Analysis */}
           <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">Indicators</CardTitle>
+            <CardHeader className="pb-2">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-purple-400" />
+                <span className="font-semibold text-base">VWAP Analysis</span>
+              </div>
             </CardHeader>
+            <CardContent className="space-y-3">
+              {ofLoading ? (
+                <div className="space-y-2">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-6" />)}</div>
+              ) : !vwap ? (
+                <p className="text-xs text-muted-foreground text-center py-2">Loading…</p>
+              ) : (
+                <>
+                  <div className="flex justify-between items-center border-b pb-2">
+                    <span className="text-muted-foreground text-sm">VWAP</span>
+                    <div className="text-right">
+                      <div className="font-mono text-sm text-purple-400">₹{vwap.current.toFixed(2)}</div>
+                      <div className={`text-[10px] font-mono ${vwap.aboveVwap ? "text-emerald-400" : "text-rose-400"}`}>
+                        {vwap.aboveVwap ? "▲" : "▼"} {Math.abs(vwap.distancePct).toFixed(2)}% {vwap.aboveVwap ? "above" : "below"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex justify-between items-center border-b pb-2">
+                    <span className="text-muted-foreground text-sm">VWAP Slope</span>
+                    <span className="text-sm capitalize">
+                      {vwap.slope}{slopeIcon(vwap.slope)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center border-b pb-2">
+                    <div>
+                      <div className="text-muted-foreground text-sm">AVWAP (Period Low)</div>
+                      <div className="text-[10px] text-muted-foreground/60">from {ofData?.avwapPeriodLow.anchorDate}</div>
+                    </div>
+                    <div className="text-right">
+                      {ofData?.avwapPeriodLow.current ? (
+                        <>
+                          <div className="font-mono text-sm text-orange-400">₹{ofData.avwapPeriodLow.current.toFixed(2)}</div>
+                          <div className={`text-[10px] font-mono ${ofData.avwapPeriodLow.aboveAvwap ? "text-emerald-400" : "text-rose-400"}`}>
+                            {ofData.avwapPeriodLow.aboveAvwap ? "▲" : "▼"} {Math.abs(ofData.avwapPeriodLow.distancePct ?? 0).toFixed(2)}%
+                          </div>
+                        </>
+                      ) : <span className="text-muted-foreground text-sm">—</span>}
+                    </div>
+                  </div>
+                  <div className="flex justify-between items-center border-b pb-2">
+                    <div>
+                      <div className="text-muted-foreground text-sm">AVWAP (Swing Low)</div>
+                      <div className="text-[10px] text-muted-foreground/60">from {ofData?.avwapSwingLow.anchorDate}</div>
+                    </div>
+                    <div className="text-right">
+                      {ofData?.avwapSwingLow.current ? (
+                        <>
+                          <div className="font-mono text-sm text-cyan-400">₹{ofData.avwapSwingLow.current.toFixed(2)}</div>
+                          <div className={`text-[10px] font-mono ${ofData.avwapSwingLow.aboveAvwap ? "text-emerald-400" : "text-rose-400"}`}>
+                            {ofData.avwapSwingLow.aboveAvwap ? "▲" : "▼"} {Math.abs(ofData.avwapSwingLow.distancePct ?? 0).toFixed(2)}%
+                          </div>
+                        </>
+                      ) : <span className="text-muted-foreground text-sm">—</span>}
+                    </div>
+                  </div>
+                  <div className="flex justify-between items-center border-b pb-2">
+                    <span className="text-muted-foreground text-sm">VWAP Signal</span>
+                    <Badge variant={metrics?.vwapSignal === "BULLISH" ? "default" : metrics?.vwapSignal === "BEARISH" ? "destructive" : "secondary"}>
+                      {metrics?.vwapSignal ?? "—"}
+                    </Badge>
+                  </div>
+                  <div className="flex justify-between items-center border-b pb-2">
+                    <span className="text-muted-foreground text-sm">Order Flow</span>
+                    <span className={`font-bold text-sm ${biasColor(metrics?.orderFlowBias ?? "")}`}>{metrics?.orderFlowBias ?? "—"}</span>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs text-muted-foreground">
+                      <span className="text-emerald-400">Buy {metrics?.buyPressurePct.toFixed(0)}%</span>
+                      <span className="text-rose-400">Sell {(100 - (metrics?.buyPressurePct ?? 50)).toFixed(0)}%</span>
+                    </div>
+                    <div className="h-2 bg-muted rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 rounded-full"
+                        style={{ width: `${metrics?.buyPressurePct ?? 50}%` }}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Indicators */}
+          <Card>
+            <CardHeader><span className="font-semibold text-base">Indicators</span></CardHeader>
             <CardContent className="space-y-4">
               <div className="flex justify-between items-center border-b pb-2">
                 <span className="text-muted-foreground text-sm">RSI (14)</span>
@@ -357,38 +689,35 @@ export default function StockDetail() {
               </div>
               <div className="flex justify-between items-center border-b pb-2">
                 <span className="text-muted-foreground text-sm">MACD</span>
-                <span className={stock.indicators.macdHistogram && stock.indicators.macdHistogram > 0 ? "text-green-500 font-mono text-sm" : "text-red-500 font-mono text-sm"}>
-                  {stock.indicators.macdLine?.toFixed(2)}
+                <span className={`font-mono text-sm ${stock.indicators.macdHistogram && stock.indicators.macdHistogram > 0 ? "text-green-500" : "text-red-500"}`}>
+                  {stock.indicators.macdLine?.toFixed(2) ?? "—"}
                 </span>
               </div>
               <div className="flex justify-between items-center border-b pb-2">
                 <span className="text-muted-foreground text-sm">ADX (14)</span>
-                <span className="font-mono text-sm">{stock.indicators.adx14?.toFixed(2) || '-'}</span>
+                <span className="font-mono text-sm">{stock.indicators.adx14?.toFixed(2) ?? "—"}</span>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-muted-foreground text-sm">Volume Ratio</span>
-                <span className="font-mono text-sm">{stock.indicators.volumeRatio?.toFixed(1) || '-'}x</span>
+                <span className="font-mono text-sm">{stock.indicators.volumeRatio?.toFixed(1) ?? "—"}x</span>
               </div>
             </CardContent>
           </Card>
 
+          {/* Moving Averages */}
           <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">Moving Averages</CardTitle>
-            </CardHeader>
+            <CardHeader><span className="font-semibold text-base">Moving Averages</span></CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex justify-between items-center border-b pb-2">
-                <span className="text-muted-foreground text-sm">EMA 20</span>
-                <span className="font-mono text-sm">₹{stock.indicators.ema20?.toFixed(2) || '-'}</span>
-              </div>
-              <div className="flex justify-between items-center border-b pb-2">
-                <span className="text-muted-foreground text-sm">EMA 50</span>
-                <span className="font-mono text-sm">₹{stock.indicators.ema50?.toFixed(2) || '-'}</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-muted-foreground text-sm">EMA 200</span>
-                <span className="font-mono text-sm">₹{stock.indicators.ema200?.toFixed(2) || '-'}</span>
-              </div>
+              {[
+                { label: "EMA 20", val: stock.indicators.ema20 },
+                { label: "EMA 50", val: stock.indicators.ema50 },
+                { label: "EMA 200", val: stock.indicators.ema200 },
+              ].map(({ label, val }) => (
+                <div key={label} className="flex justify-between items-center border-b pb-2 last:border-0 last:pb-0">
+                  <span className="text-muted-foreground text-sm">{label}</span>
+                  <span className="font-mono text-sm">{val ? `₹${val.toFixed(2)}` : "—"}</span>
+                </div>
+              ))}
             </CardContent>
           </Card>
         </div>

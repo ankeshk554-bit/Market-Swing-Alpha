@@ -194,6 +194,151 @@ export function computeVolumeRatio(volumes: number[], period = 20): number | nul
   return parseFloat((volumes[volumes.length - 1] / avgVol).toFixed(2));
 }
 
+// ─── VWAP ────────────────────────────────────────────────────────────────────
+
+export interface VWAPBar {
+  date: string;
+  vwap: number;
+  upper1: number;
+  lower1: number;
+  upper2: number;
+  lower2: number;
+}
+
+export function computeCumulativeVWAP(bars: OHLCVBar[]): VWAPBar[] {
+  const results: VWAPBar[] = [];
+  let cumTPV = 0;
+  let cumVol = 0;
+  let sumSqDev = 0;
+  for (const bar of bars) {
+    const tp = (bar.high + bar.low + bar.close) / 3;
+    cumTPV += tp * bar.volume;
+    cumVol += bar.volume;
+    const vwap = cumVol > 0 ? cumTPV / cumVol : tp;
+    sumSqDev += bar.volume > 0 ? bar.volume * Math.pow(tp - vwap, 2) : 0;
+    const variance = cumVol > 0 ? sumSqDev / cumVol : 0;
+    const sigma = Math.sqrt(variance);
+    results.push({
+      date: bar.date,
+      vwap,
+      upper1: vwap + sigma,
+      lower1: vwap - sigma,
+      upper2: vwap + 2 * sigma,
+      lower2: vwap - 2 * sigma,
+    });
+  }
+  return results;
+}
+
+export function computeAVWAP(bars: OHLCVBar[], anchorIndex: number): (number | null)[] {
+  const results: (number | null)[] = new Array(anchorIndex).fill(null);
+  let cumTPV = 0;
+  let cumVol = 0;
+  for (let i = anchorIndex; i < bars.length; i++) {
+    const tp = (bars[i].high + bars[i].low + bars[i].close) / 3;
+    cumTPV += tp * bars[i].volume;
+    cumVol += bars[i].volume;
+    results.push(cumVol > 0 ? cumTPV / cumVol : tp);
+  }
+  return results;
+}
+
+// ─── Order Flow ───────────────────────────────────────────────────────────────
+
+export interface OrderFlowBar {
+  date: string;
+  buyVolume: number;
+  sellVolume: number;
+  delta: number;
+  cumulativeDelta: number;
+}
+
+export function computeOrderFlow(bars: OHLCVBar[]): OrderFlowBar[] {
+  const results: OrderFlowBar[] = [];
+  let cumDelta = 0;
+  for (const bar of bars) {
+    const range = bar.high - bar.low;
+    let buyVol: number;
+    let sellVol: number;
+    if (range === 0) {
+      buyVol = bar.volume / 2;
+      sellVol = bar.volume / 2;
+    } else {
+      buyVol = bar.volume * (bar.close - bar.low) / range;
+      sellVol = bar.volume * (bar.high - bar.close) / range;
+    }
+    const delta = buyVol - sellVol;
+    cumDelta += delta;
+    results.push({
+      date: bar.date,
+      buyVolume: Math.round(buyVol),
+      sellVolume: Math.round(sellVol),
+      delta: Math.round(delta),
+      cumulativeDelta: Math.round(cumDelta),
+    });
+  }
+  return results;
+}
+
+// ─── Volume Profile ──────────────────────────────────────────────────────────
+
+export interface VolumeBucket {
+  priceLow: number;
+  priceHigh: number;
+  priceMid: number;
+  volume: number;
+  isPoc: boolean;
+  isValueArea: boolean;
+}
+
+export function computeVolumeProfile(bars: OHLCVBar[], numBuckets = 20): VolumeBucket[] {
+  if (bars.length === 0) return [];
+  const minPrice = Math.min(...bars.map(b => b.low));
+  const maxPrice = Math.max(...bars.map(b => b.high));
+  if (minPrice === maxPrice) return [];
+  const bucketSize = (maxPrice - minPrice) / numBuckets;
+  const buckets = new Array<number>(numBuckets).fill(0);
+
+  for (const bar of bars) {
+    const range = bar.high - bar.low;
+    if (range === 0) {
+      const idx = Math.min(Math.floor((bar.close - minPrice) / bucketSize), numBuckets - 1);
+      buckets[idx] += bar.volume;
+    } else {
+      const startIdx = Math.max(0, Math.floor((bar.low - minPrice) / bucketSize));
+      const endIdx = Math.min(numBuckets - 1, Math.floor((bar.high - minPrice) / bucketSize));
+      const count = endIdx - startIdx + 1;
+      for (let i = startIdx; i <= endIdx; i++) {
+        buckets[i] += bar.volume / count;
+      }
+    }
+  }
+
+  const maxVol = Math.max(...buckets);
+  const pocIdx = buckets.indexOf(maxVol);
+  const totalVol = buckets.reduce((a, b) => a + b, 0);
+  const vaTarget = totalVol * 0.7;
+  let vaVol = buckets[pocIdx];
+  let vaLow = pocIdx;
+  let vaHigh = pocIdx;
+  while (vaVol < vaTarget && (vaLow > 0 || vaHigh < numBuckets - 1)) {
+    const upAdd = vaHigh < numBuckets - 1 ? buckets[vaHigh + 1] : -1;
+    const downAdd = vaLow > 0 ? buckets[vaLow - 1] : -1;
+    if (upAdd >= downAdd && vaHigh < numBuckets - 1) { vaHigh++; vaVol += buckets[vaHigh]; }
+    else if (vaLow > 0) { vaLow--; vaVol += buckets[vaLow]; }
+    else { vaHigh++; vaVol += buckets[vaHigh]; }
+  }
+
+  return buckets.map((vol, i) => ({
+    priceLow: parseFloat((minPrice + i * bucketSize).toFixed(2)),
+    priceHigh: parseFloat((minPrice + (i + 1) * bucketSize).toFixed(2)),
+    priceMid: parseFloat((minPrice + (i + 0.5) * bucketSize).toFixed(2)),
+    volume: Math.round(vol),
+    isPoc: i === pocIdx,
+    isValueArea: i >= vaLow && i <= vaHigh,
+  }));
+}
+
 export function computeAllIndicators(bars: OHLCVBar[]): ComputedIndicators {
   const closes = bars.map(b => b.close);
   const volumes = bars.map(b => b.volume);

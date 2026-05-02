@@ -52,6 +52,7 @@ export async function fetchHistoricalBars(yahooSymbol: string, period: "1mo" | "
     };
     const result = await yahooFinance.historical(yahooSymbol, {
       period1: getPeriodStart(period),
+      period2: new Date().toISOString().split("T")[0],
       interval: "1d",
     });
     if (!result || result.length === 0) return [];

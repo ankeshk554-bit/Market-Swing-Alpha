@@ -6,7 +6,7 @@ import { ListStocksQueryParams, GetStockParams, GetStockQueryParams } from "@wor
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 import { getOrFetchStock, refreshStockData } from "../lib/dataRefresher.js";
 import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
-import { computeAllIndicators } from "../lib/indicators.js";
+import { computeAllIndicators, computeCumulativeVWAP, computeAVWAP, computeOrderFlow, computeVolumeProfile } from "../lib/indicators.js";
 import { detectSignals, computeSupportResistance } from "../lib/signalDetector.js";
 
 const router = Router();
@@ -130,6 +130,109 @@ router.get("/stocks/:symbol", async (req, res) => {
     stopLoss,
     riskRewardRatio,
     analysis,
+  });
+});
+
+// GET /api/stocks/:symbol/orderflow
+router.get("/stocks/:symbol/orderflow", async (req, res) => {
+  const symbol = req.params.symbol?.toUpperCase();
+  const periodParsed = GetStockQueryParams.safeParse(req.query);
+  const period = (periodParsed.success ? periodParsed.data.period : "3mo") ?? "3mo";
+
+  const stockInfo = STOCK_UNIVERSE.find(s => s.symbol === symbol);
+  if (!stockInfo) {
+    res.status(404).json({ error: `Stock ${symbol} not found in universe` });
+    return;
+  }
+
+  const bars = await fetchHistoricalBars(stockInfo.yahooSymbol, period as "1mo" | "3mo" | "6mo" | "1y");
+  if (bars.length === 0) {
+    res.status(404).json({ error: "No historical data available" });
+    return;
+  }
+
+  const vwapSeries = computeCumulativeVWAP(bars);
+  const orderFlow = computeOrderFlow(bars);
+  const volumeProfile = computeVolumeProfile(bars, 20);
+
+  // Anchor 1: lowest low in the full period (52w-low proxy)
+  let periodLowIdx = 0;
+  for (let i = 1; i < bars.length; i++) {
+    if (bars[i].low < bars[periodLowIdx].low) periodLowIdx = i;
+  }
+
+  // Anchor 2: most recent swing low (lowest low in last 30% of bars)
+  const lookback = Math.max(1, Math.floor(bars.length * 0.3));
+  let swingLowIdx = Math.max(0, bars.length - lookback);
+  for (let i = swingLowIdx + 1; i < bars.length - 1; i++) {
+    if (bars[i].low < bars[swingLowIdx].low) swingLowIdx = i;
+  }
+
+  const avwapPeriodLow = computeAVWAP(bars, periodLowIdx);
+  const avwapSwingLow = computeAVWAP(bars, swingLowIdx);
+
+  const lastVwap = vwapSeries[vwapSeries.length - 1];
+  const currentPrice = bars[bars.length - 1].close;
+  const totalBuyVol = orderFlow.reduce((s, b) => s + b.buyVolume, 0);
+  const totalSellVol = orderFlow.reduce((s, b) => s + b.sellVolume, 0);
+  const totalDelta = totalBuyVol - totalSellVol;
+  const buyPressurePct = totalBuyVol + totalSellVol > 0 ? (totalBuyVol / (totalBuyVol + totalSellVol)) * 100 : 50;
+
+  const recentVwaps = vwapSeries.slice(-5).map(v => v.vwap);
+  const vwapSlope = recentVwaps.length >= 2 ? (recentVwaps.at(-1)! - recentVwaps[0]) / recentVwaps[0] * 100 : 0;
+
+  const barData = bars.map((bar, i) => {
+    const v = vwapSeries[i];
+    return {
+      date: bar.date.split("T")[0],
+      close: bar.close,
+      vwap: parseFloat(v.vwap.toFixed(2)),
+      vwapUpper1: parseFloat(v.upper1.toFixed(2)),
+      vwapLower1: parseFloat(v.lower1.toFixed(2)),
+      vwapUpper2: parseFloat(v.upper2.toFixed(2)),
+      vwapLower2: parseFloat(v.lower2.toFixed(2)),
+      avwapPeriodLow: avwapPeriodLow[i] != null ? parseFloat((avwapPeriodLow[i] as number).toFixed(2)) : null,
+      avwapSwingLow: avwapSwingLow[i] != null ? parseFloat((avwapSwingLow[i] as number).toFixed(2)) : null,
+      buyVolume: orderFlow[i].buyVolume,
+      sellVolume: orderFlow[i].sellVolume,
+      delta: orderFlow[i].delta,
+      cumulativeDelta: orderFlow[i].cumulativeDelta,
+    };
+  });
+
+  res.json({
+    vwap: {
+      current: parseFloat(lastVwap.vwap.toFixed(2)),
+      upper1: parseFloat(lastVwap.upper1.toFixed(2)),
+      lower1: parseFloat(lastVwap.lower1.toFixed(2)),
+      upper2: parseFloat(lastVwap.upper2.toFixed(2)),
+      lower2: parseFloat(lastVwap.lower2.toFixed(2)),
+      distancePct: parseFloat(((currentPrice - lastVwap.vwap) / lastVwap.vwap * 100).toFixed(2)),
+      aboveVwap: currentPrice > lastVwap.vwap,
+      slope: vwapSlope > 0.05 ? "rising" : vwapSlope < -0.05 ? "falling" : "flat",
+    },
+    avwapPeriodLow: {
+      anchorDate: bars[periodLowIdx].date.split("T")[0],
+      current: avwapPeriodLow[bars.length - 1] != null ? parseFloat((avwapPeriodLow[bars.length - 1] as number).toFixed(2)) : null,
+      distancePct: avwapPeriodLow[bars.length - 1] != null ? parseFloat(((currentPrice - (avwapPeriodLow[bars.length - 1] as number)) / (avwapPeriodLow[bars.length - 1] as number) * 100).toFixed(2)) : null,
+      aboveAvwap: avwapPeriodLow[bars.length - 1] != null ? currentPrice > (avwapPeriodLow[bars.length - 1] as number) : null,
+    },
+    avwapSwingLow: {
+      anchorDate: bars[swingLowIdx].date.split("T")[0],
+      current: avwapSwingLow[bars.length - 1] != null ? parseFloat((avwapSwingLow[bars.length - 1] as number).toFixed(2)) : null,
+      distancePct: avwapSwingLow[bars.length - 1] != null ? parseFloat(((currentPrice - (avwapSwingLow[bars.length - 1] as number)) / (avwapSwingLow[bars.length - 1] as number) * 100).toFixed(2)) : null,
+      aboveAvwap: avwapSwingLow[bars.length - 1] != null ? currentPrice > (avwapSwingLow[bars.length - 1] as number) : null,
+    },
+    bars: barData,
+    volumeProfile,
+    metrics: {
+      totalBuyVolume: totalBuyVol,
+      totalSellVolume: totalSellVol,
+      totalDelta,
+      buyPressurePct: parseFloat(buyPressurePct.toFixed(1)),
+      vwapSignal: currentPrice > lastVwap.upper1 ? "BULLISH" : currentPrice < lastVwap.lower1 ? "BEARISH" : "NEUTRAL",
+      orderFlowBias: buyPressurePct > 55 ? "BUYING" : buyPressurePct < 45 ? "SELLING" : "BALANCED",
+    },
   });
 });
 
