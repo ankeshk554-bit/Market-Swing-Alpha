@@ -64,7 +64,31 @@ export async function fetchNewsForSymbol(nseSymbol: string, limit = 15): Promise
       return true;
     });
 
-    const articles: NewsArticle[] = merged.slice(0, limit).map((item: any) => {
+    // Relevance filter: only keep articles that are actually about this stock
+    const nameWords = companyName
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(w => w.length >= 4 && !["limited", "india", "corp", "bank", "industries"].includes(w));
+    const nseSymLow = nseSymbol.toLowerCase();
+    const yahooSymLow = yahooSymbol.toLowerCase();
+
+    const isRelevant = (item: any): boolean => {
+      const title = (item.title ?? "").toLowerCase();
+      const tickers: string[] = (item.relatedTickers ?? []).map((t: string) => t.toLowerCase());
+      // Check relatedTickers includes the stock
+      if (tickers.some(t => t.includes(nseSymLow) || t === yahooSymLow)) return true;
+      // Check title contains NSE symbol
+      if (title.includes(nseSymLow) || title.includes(yahooSymLow.replace(".ns", ""))) return true;
+      // Check title contains distinctive company name words
+      if (nameWords.some(w => title.includes(w))) return true;
+      return false;
+    };
+
+    const relevant = merged.filter(isRelevant);
+    // If relevance filter is too aggressive (< 3 results), fall back to all merged
+    const finalList = relevant.length >= 2 ? relevant : merged;
+
+    const articles: NewsArticle[] = finalList.slice(0, limit).map((item: any) => {
       const sentiment = scoreHeadline(item.title ?? "");
       // providerPublishTime in yahoo-finance2 v3 is a Date object; v2 was a Unix timestamp number
       let publishedAt: string;

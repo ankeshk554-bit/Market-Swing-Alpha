@@ -1,0 +1,306 @@
+import crypto from "crypto";
+import { logger } from "./logger.js";
+
+// ─── TOTP (RFC 6238 · HMAC-SHA1 · base32) ────────────────────────────────────
+
+function base32Decode(str: string): Buffer {
+  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  str = str.toUpperCase().replace(/[= \t]/g, "");
+  let bits = 0, value = 0;
+  const bytes: number[] = [];
+  for (const c of str) {
+    const idx = alpha.indexOf(c);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) { bits -= 8; bytes.push((value >> bits) & 0xff); }
+  }
+  return Buffer.from(bytes);
+}
+
+function generateTOTP(base32Secret: string, period = 30, digits = 6): string {
+  const key = base32Decode(base32Secret);
+  const counter = Math.floor(Date.now() / 1000 / period);
+  const buf = Buffer.alloc(8);
+  buf.writeBigInt64BE(BigInt(counter));
+  const hmac = crypto.createHmac("sha1", key).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const code =
+    (((hmac[offset] & 0x7f) << 24) |
+      ((hmac[offset + 1] & 0xff) << 16) |
+      ((hmac[offset + 2] & 0xff) << 8) |
+      (hmac[offset + 3] & 0xff)) %
+    Math.pow(10, digits);
+  return code.toString().padStart(digits, "0");
+}
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+export interface ShoonyaQuote {
+  symbol: string; exchange: string;
+  lp: number; h: number; l: number; o: number; c: number;
+  v: number; pc: number;
+  ts: number; // timestamp ms
+}
+
+interface ShoonyaState {
+  userId: string | null;
+  susertoken: string | null;
+  connectedAt: number | null;
+  error: string | null;
+  tokenMap: Map<string, string>;    // NSE symbol → token string
+  ws: WebSocket | null;
+  wsReady: boolean;
+  subscribers: Map<string, Set<(q: ShoonyaQuote) => void>>;
+}
+
+const state: ShoonyaState = {
+  userId: null, susertoken: null, connectedAt: null, error: null,
+  tokenMap: new Map(), ws: null, wsReady: false,
+  subscribers: new Map(),
+};
+
+// ─── HTTP helper ─────────────────────────────────────────────────────────────
+
+const API = "https://api.shoonya.com/NorenWClientTP";
+
+async function sPost(endpoint: string, data: Record<string, unknown>, jKey?: string): Promise<any> {
+  const body = `jData=${encodeURIComponent(JSON.stringify(data))}${jKey ? `&jKey=${jKey}` : ""}`;
+  const res = await fetch(`${API}/${endpoint}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+// ─── WebSocket ────────────────────────────────────────────────────────────────
+
+function wsSubscribe(keys: string[]) {
+  if (!state.ws || !state.wsReady || !keys.length) return;
+  state.ws.send(JSON.stringify({ t: "t", k: keys.join("#") }));
+}
+
+function handleFeed(msg: any) {
+  const token = msg.tk as string | undefined;
+  if (!token) return;
+  let symbol: string | null = null;
+  for (const [sym, tok] of state.tokenMap) {
+    if (tok === token) { symbol = sym; break; }
+  }
+  if (!symbol) return;
+  const subs = state.subscribers.get(symbol);
+  if (!subs?.size) return;
+  const quote: ShoonyaQuote = {
+    symbol, exchange: msg.e ?? "NSE",
+    lp: parseFloat(msg.lp ?? "0"),
+    h: parseFloat(msg.h ?? "0"),
+    l: parseFloat(msg.l ?? "0"),
+    o: parseFloat(msg.o ?? "0"),
+    c: parseFloat(msg.c ?? "0"),
+    v: parseInt(msg.v ?? "0"),
+    pc: parseFloat(msg.pc ?? "0"),
+    ts: Date.now(),
+  };
+  subs.forEach(cb => cb(quote));
+}
+
+function resubAll() {
+  const keys = [...state.subscribers.entries()]
+    .filter(([, s]) => s.size > 0)
+    .flatMap(([sym]) => {
+      const tok = state.tokenMap.get(sym);
+      return tok ? [`NSE|${tok}`] : [];
+    });
+  wsSubscribe(keys);
+}
+
+let wsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function connectWs() {
+  if (!state.susertoken || !state.userId) return;
+  if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
+
+  let ws: WebSocket;
+  try {
+    ws = new WebSocket("wss://api.shoonya.com/NorenWClientTP/socket.io");
+  } catch (err) {
+    logger.warn({ err }, "Shoonya WS create failed");
+    scheduleWsReconnect();
+    return;
+  }
+  state.ws = ws;
+
+  ws.addEventListener("open", () => {
+    ws.send(JSON.stringify({
+      t: "c", uid: state.userId, actid: state.userId,
+      susertoken: state.susertoken, source: "API",
+    }));
+  });
+
+  ws.addEventListener("message", (ev: any) => {
+    try {
+      const msg = JSON.parse(ev.data as string);
+      if (msg.t === "ck" && msg.s === "OK") {
+        state.wsReady = true;
+        logger.info("Shoonya WebSocket ready");
+        resubAll();
+      } else if (msg.t === "tf" || msg.t === "dk") {
+        handleFeed(msg);
+      }
+    } catch { /* ignore */ }
+  });
+
+  ws.addEventListener("close", () => {
+    state.wsReady = false;
+    if (state.susertoken) scheduleWsReconnect();
+  });
+
+  ws.addEventListener("error", (ev: any) => {
+    logger.warn({ msg: ev?.message }, "Shoonya WS error");
+    state.wsReady = false;
+  });
+}
+
+function scheduleWsReconnect() {
+  wsRetryTimer = setTimeout(connectWs, 5_000);
+}
+
+// ─── Token resolution ─────────────────────────────────────────────────────────
+
+async function resolveToken(nseSymbol: string): Promise<string | null> {
+  const cached = state.tokenMap.get(nseSymbol);
+  if (cached) return cached;
+  if (!state.susertoken || !state.userId) return null;
+
+  try {
+    const resp = await sPost("SearchScrip", {
+      uid: state.userId, stext: nseSymbol, exch: "NSE",
+    }, state.susertoken);
+
+    if (resp.stat !== "Ok" || !Array.isArray(resp.values)) return null;
+    const match = (resp.values as any[]).find(
+      v => v.tsym === nseSymbol || v.tsym === `${nseSymbol}-EQ`
+    );
+    if (match?.token) {
+      state.tokenMap.set(nseSymbol, match.token);
+      return match.token;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+// ─── Public API ───────────────────────────────────────────────────────────────
+
+export async function shoonyaLogin(): Promise<{ ok: boolean; error?: string }> {
+  const uid = process.env.SHOONYA_USER_ID;
+  const pwd = process.env.SHOONYA_PASSWORD;
+  const vc  = process.env.SHOONYA_VENDOR_CODE;
+  const ak  = process.env.SHOONYA_APP_KEY;
+  const totpKey = process.env.SHOONYA_TOTP_KEY;
+
+  if (!uid || !pwd || !vc || !ak || !totpKey) {
+    state.error = "credentials_missing";
+    return { ok: false, error: state.error };
+  }
+
+  try {
+    const pwdHash = crypto.createHash("sha256").update(pwd).digest("hex");
+    const akHash  = crypto.createHash("sha256").update(`${uid}|${ak}`).digest("hex");
+    const totp    = generateTOTP(totpKey);
+
+    const resp = await sPost("QuickAuth", {
+      apkversion: "js:1.0.0", uid, pwd: pwdHash,
+      factor2: totp, vc, appkey: akHash, imei: "mac", source: "API",
+    });
+
+    if (resp.stat !== "Ok") {
+      state.error = resp.emsg ?? "login_failed";
+      return { ok: false, error: state.error };
+    }
+
+    state.userId = uid;
+    state.susertoken = resp.susertoken;
+    state.connectedAt = Date.now();
+    state.error = null;
+    logger.info({ uid }, "Shoonya login OK");
+    connectWs();
+    return { ok: true };
+  } catch (err: any) {
+    state.error = err?.message ?? "login_error";
+    logger.warn({ err }, "Shoonya login failed");
+    return { ok: false, error: state.error };
+  }
+}
+
+export async function getRestQuote(nseSymbol: string): Promise<ShoonyaQuote | null> {
+  if (!state.susertoken || !state.userId) return null;
+  const token = await resolveToken(nseSymbol);
+  if (!token) return null;
+
+  try {
+    const resp = await sPost("GetQuotes", {
+      uid: state.userId, exch: "NSE", token,
+    }, state.susertoken);
+    if (resp.stat !== "Ok") return null;
+    return {
+      symbol: nseSymbol, exchange: "NSE",
+      lp: parseFloat(resp.lp ?? "0"),
+      h: parseFloat(resp.h ?? "0"),
+      l: parseFloat(resp.l ?? "0"),
+      o: parseFloat(resp.o ?? "0"),
+      c: parseFloat(resp.c ?? "0"),
+      v: parseInt(resp.v ?? "0"),
+      pc: parseFloat(resp.pc ?? "0"),
+      ts: Date.now(),
+    };
+  } catch { return null; }
+}
+
+export async function subscribeLive(
+  nseSymbol: string,
+  cb: (q: ShoonyaQuote) => void,
+): Promise<() => void> {
+  if (!state.subscribers.has(nseSymbol)) state.subscribers.set(nseSymbol, new Set());
+  state.subscribers.get(nseSymbol)!.add(cb);
+
+  const token = await resolveToken(nseSymbol);
+  if (token) wsSubscribe([`NSE|${token}`]);
+
+  return () => {
+    const subs = state.subscribers.get(nseSymbol);
+    subs?.delete(cb);
+    if (!subs?.size && token && state.ws && state.wsReady) {
+      state.ws.send(JSON.stringify({ t: "u", k: `NSE|${token}` }));
+    }
+  };
+}
+
+export function getShoonyaStatus() {
+  return {
+    connected: !!state.susertoken,
+    wsReady: state.wsReady,
+    userId: state.userId,
+    connectedAt: state.connectedAt,
+    error: state.error,
+    subscribedSymbols: [...state.subscribers.entries()]
+      .filter(([, s]) => s.size > 0)
+      .map(([sym]) => sym),
+  };
+}
+
+export async function initShoonya() {
+  const hasAll = !!(
+    process.env.SHOONYA_USER_ID && process.env.SHOONYA_PASSWORD &&
+    process.env.SHOONYA_VENDOR_CODE && process.env.SHOONYA_APP_KEY &&
+    process.env.SHOONYA_TOTP_KEY
+  );
+  if (hasAll) {
+    logger.info("Shoonya credentials present — auto-login");
+    await shoonyaLogin();
+  } else {
+    logger.info("Shoonya not configured (optional live feed)");
+  }
+}

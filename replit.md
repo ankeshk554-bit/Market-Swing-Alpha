@@ -24,10 +24,13 @@ A world-class Indian market (NSE/BSE) swing trading opportunity screener. Built 
 
 - **Dashboard**: Market pulse, top movers, signal stats, setup breakdown
 - **Signals**: High-probability swing trade signals with win rates, R:R ratios, targets and stop-losses
-- **Screener**: Custom screener with 6 built-in presets (RSI Bounce, Golden Cross, BB Squeeze, Volume Breakout, MACD Crossover, High Win Rate)
+- **Screener**: Custom screener with 6 built-in presets + Volume Flow VWAP filters (above VWAP, rising slope, buying flow)
+- **VWAP Scan Tab**: Full universe scan ranked by composite VWAP score — shows distance vs VWAP, ±1σ bands, slope, order flow bias, signal (BULLISH/NEUTRAL/BEARISH), and Pullback Alerts (amber badge for 0–2.5% above VWAP with buying flow)
 - **Stocks**: Universe table with live technical indicators — RSI, MACD, EMA status, volume ratio
-- **Stock Detail**: OHLCV candlestick chart, indicator panels, support/resistance, trade analysis
+- **Stock Detail**: OHLCV candlestick chart + VWAP/AVWAP overlays, Order Flow (Volume Delta, Cumulative Delta, Volume Profile tabs), VWAP Analysis sidebar
+- **Stock News**: Symbol-specific news with relevance filtering — only shows articles actually about that stock (title/ticker/relatedTickers match), with sentiment scoring
 - **Watchlist**: Personal watchlist with P&L tracking
+- **Shoonya Live Feed**: Optional Finvasia/Shoonya API integration for real-time price data — configure via env secrets, shows pulsing LIVE badge and O/H/L on stock detail page
 
 ## Signal Detection Setups
 
@@ -43,6 +46,22 @@ A world-class Indian market (NSE/BSE) swing trading opportunity screener. Built 
 ## Stock Universe
 
 74 NSE stocks across sectors: IT, Banking, Energy, FMCG, Auto, Pharma, Metals, NBFC, Power, Infrastructure, Defence, Telecom, Consumer, Insurance, Chemicals, Cement
+
+## Key Commands
+
+## Shoonya (Finvasia) Live Feed Setup
+
+To enable real-time prices, add these environment secrets:
+- `SHOONYA_USER_ID` — your Finvasia user ID
+- `SHOONYA_PASSWORD` — plain-text password (SHA256-hashed before sending)
+- `SHOONYA_VENDOR_CODE` — vendor/API code from Finvasia
+- `SHOONYA_APP_KEY` — app key from Finvasia
+- `SHOONYA_TOTP_KEY` — base32 TOTP secret for 2FA (from Finvasia authenticator setup)
+
+When configured, the server auto-logins on startup, opens a WebSocket to `wss://api.shoonya.com/NorenWClientTP/socket.io`, and forwards live touch-line feed to the frontend via:
+- `GET /api/live/status` — connection status
+- `GET /api/live/quote/:symbol` — single REST quote (polled every 5s in stock detail)
+- `GET /api/live/stream?symbols=TCS,INFY` — SSE stream for real-time feed
 
 ## Key Commands
 

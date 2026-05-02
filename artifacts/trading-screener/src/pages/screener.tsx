@@ -105,23 +105,30 @@ export default function Screener() {
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [sectorFilter, setSectorFilter] = useState("ALL");
   const [signalFilter, setSignalFilter] = useState("ALL");
+  const [showPullbackOnly, setShowPullbackOnly] = useState(false);
 
   const sectors = useMemo(() => {
     const s = new Set((vwapScan?.results ?? []).map(r => r.sector));
     return ["ALL", ...Array.from(s).sort()];
   }, [vwapScan]);
 
+  const pullbackCount = useMemo(
+    () => (vwapScan?.results ?? []).filter(r => (r as any).isPullback).length,
+    [vwapScan]
+  );
+
   const sortedVwap = useMemo(() => {
     let data = vwapScan?.results ?? [];
     if (sectorFilter !== "ALL") data = data.filter(r => r.sector === sectorFilter);
     if (signalFilter !== "ALL") data = data.filter(r => r.vwapSignal === signalFilter);
+    if (showPullbackOnly) data = data.filter(r => (r as any).isPullback);
     return [...data].sort((a, b) => {
       const av = a[sortKey as keyof VWAPEntry] as number | string;
       const bv = b[sortKey as keyof VWAPEntry] as number | string;
       const cmp = typeof av === "string" ? av.localeCompare(bv as string) : (av as number) - (bv as number);
       return sortDir === "desc" ? -cmp : cmp;
     });
-  }, [vwapScan, sortKey, sortDir, sectorFilter, signalFilter]);
+  }, [vwapScan, sortKey, sortDir, sectorFilter, signalFilter, showPullbackOnly]);
 
   function toggleSort(key: SortKey) {
     if (sortKey === key) setSortDir(d => d === "desc" ? "asc" : "desc");
@@ -414,6 +421,7 @@ export default function Screener() {
                     { label: "VWAP Bullish", value: bullish, sub: `price above +1σ band`, color: "text-emerald-400" },
                     { label: "VWAP Bearish", value: bearish, sub: `price below −1σ band`, color: "text-rose-400" },
                     { label: "Buying Flow", value: `${buying}/${total}`, sub: `net buying pressure`, color: "text-blue-400" },
+                    { label: "Pullback Alerts", value: vwapScan.results.filter(r => (r as any).isPullback).length, sub: `0–2.5% above VWAP support`, color: "text-amber-400" },
                   ].map(card => (
                     <Card key={card.label} className="py-3 px-4">
                       <div className="text-xs text-muted-foreground">{card.label}</div>
@@ -437,7 +445,21 @@ export default function Screener() {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                      variant={showPullbackOnly ? "default" : "outline"}
+                      size="sm"
+                      className={`h-7 px-2.5 text-xs gap-1.5 ${showPullbackOnly ? "bg-amber-500/20 text-amber-400 border-amber-500/50 hover:bg-amber-500/30" : ""}`}
+                      onClick={() => setShowPullbackOnly(p => !p)}
+                    >
+                      <TrendingUp className="h-3 w-3" />
+                      Pullback Alerts
+                      {pullbackCount > 0 && (
+                        <span className={`rounded-full text-[9px] px-1.5 py-0.5 font-bold ${showPullbackOnly ? "bg-amber-500/30" : "bg-muted"}`}>
+                          {pullbackCount}
+                        </span>
+                      )}
+                    </Button>
                     <Select value={sectorFilter} onValueChange={setSectorFilter}>
                       <SelectTrigger className="w-36 h-7 text-xs"><SelectValue /></SelectTrigger>
                       <SelectContent>
@@ -490,10 +512,20 @@ export default function Screener() {
                       </TableHeader>
                       <TableBody>
                         {sortedVwap.map(entry => (
-                          <TableRow key={entry.symbol} className="hover:bg-muted/30">
+                          <TableRow
+                            key={entry.symbol}
+                            className={`hover:bg-muted/30 ${(entry as any).isPullback ? "border-l-2 border-l-amber-500/60" : ""}`}
+                          >
                             <TableCell>
                               <Link href={`/stocks/${entry.symbol}`} className="hover:text-primary">
-                                <div className="font-medium">{entry.symbol}</div>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-medium">{entry.symbol}</span>
+                                  {(entry as any).isPullback && (
+                                    <span className="text-[9px] font-bold bg-amber-950/60 text-amber-400 border border-amber-500/30 px-1 py-0.5 rounded">
+                                      PULLBACK
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="text-[10px] text-muted-foreground">{entry.sector}</div>
                               </Link>
                             </TableCell>
@@ -543,7 +575,8 @@ export default function Screener() {
                 <div><span className="font-semibold text-foreground">Slope</span> — direction of VWAP over last 5 sessions</div>
                 <div><span className="font-semibold text-foreground">Buy%</span> — estimated buying volume as % of total (Close position in H-L range)</div>
                 <div><span className="font-semibold text-foreground">Signal</span> — BULLISH = above +1σ band · BEARISH = below −1σ band · NEUTRAL = within bands</div>
-                <div><span className="font-semibold text-foreground">Score</span> — composite: Above VWAP (+2), Rising slope (+1), Buying flow (+1), Near VWAP (+1)</div>
+                <div><span className="font-semibold text-foreground">Score</span> — composite: Above VWAP (+2), Rising slope (+1), Buying flow (+1), Near VWAP (+1), Pullback (+1)</div>
+                <div><span className="font-semibold text-amber-400">PULLBACK</span> — price 0–2.5% above VWAP with buying flow · classic support-retest long entry</div>
               </div>
             </Card>
           </div>

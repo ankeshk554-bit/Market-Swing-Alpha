@@ -11,6 +11,7 @@ import backtestRouter from "./backtest.js";
 import portfolioRouter from "./portfolio.js";
 import leaderboardRouter from "./leaderboard.js";
 import newsRouter from "./news.js";
+import liveRouter from "./live.js";
 
 const router: IRouter = Router();
 
@@ -26,5 +27,6 @@ router.use(backtestRouter);
 router.use(portfolioRouter);
 router.use(leaderboardRouter);
 router.use(newsRouter);
+router.use(liveRouter);
 
 export default router;

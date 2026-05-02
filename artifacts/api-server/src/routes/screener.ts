@@ -21,6 +21,7 @@ interface VWAPScanEntry {
   vwapSignal: "BULLISH" | "NEUTRAL" | "BEARISH";
   avwapPeriodLow: number | null;
   avwapPeriodLowDist: number | null;
+  isPullback: boolean;
   score: number;
 }
 
@@ -72,12 +73,20 @@ async function runVWAPScan(): Promise<VWAPScanEntry[]> {
     const avwapPlCurrent = avwapPL[bars.length - 1] as number | null;
     const avwapPlDist = avwapPlCurrent != null ? (lastPrice - avwapPlCurrent) / avwapPlCurrent * 100 : null;
 
+    // VWAP Pullback: price pulled back into 0–2.5% above VWAP after being higher,
+    // with rising/flat slope and buying pressure — classic support retest entry
+    const isPullback =
+      distancePct >= 0 && distancePct <= 2.5 &&
+      (slope === "rising" || slope === "flat") &&
+      buyPct > 50;
+
     // Composite score: higher = better VWAP setup for long trades
     const score =
       (lastPrice > lastVwap.vwap ? 2 : -2) +
       (slope === "rising" ? 1 : slope === "falling" ? -1 : 0) +
       (orderFlowBias === "BUYING" ? 1 : orderFlowBias === "SELLING" ? -1 : 0) +
-      (Math.abs(distancePct) < 1.5 ? 1 : 0); // near VWAP = pullback opportunity
+      (Math.abs(distancePct) < 1.5 ? 1 : 0) + // near VWAP = pullback opportunity
+      (isPullback ? 1 : 0);                     // extra point for pullback setup
 
     return {
       symbol: info.symbol, name: info.name, sector: info.sector, exchange: info.exchange,
@@ -93,6 +102,7 @@ async function runVWAPScan(): Promise<VWAPScanEntry[]> {
       vwapSignal,
       avwapPeriodLow: avwapPlCurrent != null ? parseFloat(avwapPlCurrent.toFixed(2)) : null,
       avwapPeriodLowDist: avwapPlDist != null ? parseFloat(avwapPlDist.toFixed(2)) : null,
+      isPullback,
       score,
     };
   });
