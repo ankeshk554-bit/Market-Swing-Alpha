@@ -20,6 +20,7 @@ import News from "@/pages/news";
 import Journal from "@/pages/journal";
 import Positions from "@/pages/positions";
 import Orders from "@/pages/orders";
+import Settings from "@/pages/settings";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -48,6 +49,7 @@ function Router() {
         <Route path="/journal" component={Journal} />
         <Route path="/positions" component={Positions} />
         <Route path="/orders" component={Orders} />
+        <Route path="/settings" component={Settings} />
         <Route component={NotFound} />
       </Switch>
     </Layout>

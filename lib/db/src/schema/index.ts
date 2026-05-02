@@ -168,6 +168,12 @@ export const tradeJournalTable = pgTable("trade_journal", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+export const appSettingsTable = pgTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
 export const insertStockSchema = createInsertSchema(stocksTable).omit({ id: true, updatedAt: true });
 export const insertSignalSchema = createInsertSchema(signalsTable).omit({ id: true, generatedAt: true });
 export const insertWatchlistSchema = createInsertSchema(watchlistTable).omit({ id: true, addedAt: true });

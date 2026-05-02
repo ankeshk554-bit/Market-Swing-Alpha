@@ -14,6 +14,7 @@ import newsRouter from "./news.js";
 import liveRouter from "./live.js";
 import journalRouter from "./journal.js";
 import searchRouter from "./search.js";
+import settingsRouter from "./settings.js";
 
 const router: IRouter = Router();
 
@@ -32,5 +33,6 @@ router.use(newsRouter);
 router.use(liveRouter);
 router.use(journalRouter);
 router.use(searchRouter);
+router.use(settingsRouter);
 
 export default router;
