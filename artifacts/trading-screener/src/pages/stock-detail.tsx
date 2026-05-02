@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useState } from "react";
 import { useGetStock, useAddToWatchlist } from "@workspace/api-client-react";
+import { useQuery } from "@tanstack/react-query";
 import { useParams } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -8,7 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PriceChange } from "@/components/price-change";
 import { RsiBadge } from "@/components/rsi-badge";
-import { BookmarkPlus, Loader2, ArrowLeft } from "lucide-react";
+import { BookmarkPlus, Loader2, ArrowLeft, TrendingUp, TrendingDown, Minus, ExternalLink, Newspaper, Clock } from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "wouter";
 import {
@@ -23,12 +24,51 @@ import {
   Cell
 } from 'recharts';
 
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+interface NewsArticle {
+  uuid: string; title: string; publisher: string; link: string;
+  publishedAt: string; relatedTickers: string[];
+  sentiment: { score: number; label: "BULLISH" | "BEARISH" | "NEUTRAL"; strength: string; matchedBullish: string[]; matchedBearish: string[] };
+}
+interface NewsData {
+  articles: NewsArticle[];
+  aggregate: { overall: number; label: "BULLISH" | "BEARISH" | "NEUTRAL"; bullishCount: number; bearishCount: number; neutralCount: number };
+  fetchedAt: string;
+}
+
+function timeAgo(iso: string): string {
+  const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (diff < 60) return `${diff}s ago`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+function sentimentColor(label: string) {
+  return label === "BULLISH" ? "text-emerald-400" : label === "BEARISH" ? "text-rose-400" : "text-slate-400";
+}
+function sentimentBorderColor(label: string) {
+  return label === "BULLISH" ? "border-l-emerald-500" : label === "BEARISH" ? "border-l-rose-500" : "border-l-slate-600";
+}
+
 export default function StockDetail() {
   const { symbol } = useParams<{ symbol: string }>();
   const [period, setPeriod] = useState<"1mo"|"3mo"|"6mo"|"1y">("3mo");
   
   const { data, isLoading } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol } });
   const addToWatchlistMutation = useAddToWatchlist();
+
+  const { data: newsData, isLoading: newsLoading } = useQuery<NewsData>({
+    queryKey: ["news-stock", symbol],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/news/${symbol}`);
+      if (!r.ok) throw new Error("Failed to fetch news");
+      return r.json();
+    },
+    enabled: !!symbol,
+    staleTime: 15 * 60 * 1000,
+  });
 
   const handleAddToWatchlist = () => {
     if (!symbol) return;
@@ -192,6 +232,85 @@ export default function StockDetail() {
               ) : (
                 <div className="text-sm text-muted-foreground text-center py-8">
                   No specific trade setup detected for this stock currently.
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* News & Sentiment */}
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-lg flex items-center gap-2">
+                  <Newspaper className="h-4 w-4 text-primary" /> News & Sentiment
+                </CardTitle>
+                {newsData?.aggregate && (
+                  <span className={`text-sm font-bold px-2.5 py-0.5 rounded-full border ${
+                    newsData.aggregate.label === "BULLISH"
+                      ? "bg-emerald-950/60 text-emerald-400 border-emerald-500/30"
+                      : newsData.aggregate.label === "BEARISH"
+                      ? "bg-rose-950/60 text-rose-400 border-rose-500/30"
+                      : "bg-slate-800/60 text-slate-400 border-slate-600/30"
+                  }`}>
+                    {newsData.aggregate.label} {newsData.aggregate.overall > 0 ? "+" : ""}{newsData.aggregate.overall.toFixed(0)}
+                  </span>
+                )}
+              </div>
+              {newsData?.aggregate && (
+                <div className="flex gap-3 text-xs text-muted-foreground mt-1">
+                  <span className="text-emerald-400">▲ {newsData.aggregate.bullishCount} bullish</span>
+                  <span className="text-slate-400">● {newsData.aggregate.neutralCount} neutral</span>
+                  <span className="text-rose-400">▼ {newsData.aggregate.bearishCount} bearish</span>
+                </div>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {newsLoading ? (
+                <div className="space-y-2">{[...Array(4)].map((_, i) => <Skeleton key={i} className="h-14" />)}</div>
+              ) : !newsData?.articles.length ? (
+                <div className="text-center py-8 text-muted-foreground text-sm">No recent news found for {symbol}.</div>
+              ) : (
+                newsData.articles.slice(0, 8).map(article => {
+                  const s = article.sentiment;
+                  return (
+                    <a key={article.uuid} href={article.link} target="_blank" rel="noopener noreferrer"
+                      className={`block group border-l-4 ${sentimentBorderColor(s.label)} bg-muted/20 hover:bg-muted/50 rounded-r-lg p-2.5 transition-colors`}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-medium leading-snug group-hover:text-primary transition-colors line-clamp-2">{article.title}</p>
+                          <div className="flex items-center gap-2 mt-1">
+                            <span className="text-[10px] text-muted-foreground">{article.publisher}</span>
+                            <span className="text-[10px] text-muted-foreground flex items-center gap-0.5">
+                              <Clock className="h-2.5 w-2.5" />{timeAgo(article.publishedAt)}
+                            </span>
+                          </div>
+                          {(s.matchedBullish.length > 0 || s.matchedBearish.length > 0) && (
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {s.matchedBullish.slice(0, 2).map(kw => (
+                                <span key={kw} className="text-[9px] bg-emerald-950/50 text-emerald-400 border border-emerald-500/20 rounded px-1">{kw}</span>
+                              ))}
+                              {s.matchedBearish.slice(0, 2).map(kw => (
+                                <span key={kw} className="text-[9px] bg-rose-950/50 text-rose-400 border border-rose-500/20 rounded px-1">{kw}</span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className={`text-xs font-bold font-mono ${sentimentColor(s.label)}`}>
+                            {s.score > 0 ? "+" : ""}{s.score.toFixed(0)}
+                          </span>
+                          <ExternalLink className="h-3 w-3 text-muted-foreground/40 group-hover:text-muted-foreground" />
+                        </div>
+                      </div>
+                    </a>
+                  );
+                })
+              )}
+              {(newsData?.articles.length ?? 0) > 0 && (
+                <div className="pt-1">
+                  <Link href="/news" className="text-xs text-primary hover:underline flex items-center gap-1">
+                    View all news & sentiment →
+                  </Link>
                 </div>
               )}
             </CardContent>
