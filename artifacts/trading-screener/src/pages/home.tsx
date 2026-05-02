@@ -3,6 +3,7 @@ import { useGetMarketOverview, useGetSignalStats, useGetSectorPerformance } from
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ArrowDown, ArrowUp, Activity, BarChart3, Clock } from "lucide-react";
+import { DailyPnlWidget } from "@/components/daily-pnl-widget";
 
 function formatPrice(price: number) {
   return new Intl.NumberFormat("en-IN", {
@@ -90,15 +91,19 @@ export default function Home() {
             </div>
           </CardContent>
         </Card>
-        
-        <Card className="col-span-3">
-          <CardHeader>
-            <CardTitle>Signal Stats</CardTitle>
-            <CardDescription>Opportunities identified today</CardDescription>
-          </CardHeader>
-          <CardContent>
-             {isLoadingStats ? (
-                <Skeleton className="h-[200px] w-full" />
+
+        <div className="col-span-3 flex flex-col gap-4">
+          {/* Daily P&L summary widget */}
+          <DailyPnlWidget />
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Signal Stats</CardTitle>
+              <CardDescription>Opportunities identified today</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {isLoadingStats ? (
+                <Skeleton className="h-[160px] w-full" />
               ) : (
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-4">
@@ -112,8 +117,8 @@ export default function Home() {
                     </div>
                   </div>
                   <div className="pt-4 border-t">
-                    <p className="text-sm font-medium mb-4">Setup Breakdown</p>
-                    <div className="space-y-3">
+                    <p className="text-sm font-medium mb-3">Setup Breakdown</p>
+                    <div className="space-y-2">
                       {signalStats?.setupBreakdown.map(setup => (
                         <div key={setup.setupName} className="flex items-center justify-between">
                           <span className="text-sm">{setup.setupName}</span>
@@ -127,8 +132,9 @@ export default function Home() {
                   </div>
                 </div>
               )}
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        </div>
       </div>
     </div>
   );
