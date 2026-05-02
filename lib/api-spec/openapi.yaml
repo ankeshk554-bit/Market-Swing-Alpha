@@ -3,20 +3,30 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: India Swing Trader - NSE/BSE swing trading screener API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: stocks
+    description: Stock data and technical indicators
+  - name: screener
+    description: Swing trade screener
+  - name: signals
+    description: High-probability swing trade signals
+  - name: watchlist
+    description: User watchlist management
+  - name: market
+    description: Market overview and breadth
+
 paths:
   /healthz:
     get:
       operationId: healthCheck
       tags: [health]
       summary: Health check
-      description: Returns server health status
       responses:
         "200":
           description: Healthy
@@ -24,6 +34,218 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /stocks:
+    get:
+      operationId: listStocks
+      tags: [stocks]
+      summary: List tracked NSE/BSE stocks with technical indicators
+      parameters:
+        - name: exchange
+          in: query
+          schema:
+            type: string
+            enum: [NSE, BSE, ALL]
+            default: NSE
+        - name: sector
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: List of stocks with indicators
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockListResponse"
+
+  /stocks/{symbol}:
+    get:
+      operationId: getStock
+      tags: [stocks]
+      summary: Get detailed stock data with OHLCV history and indicators
+      parameters:
+        - name: symbol
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: period
+          in: query
+          schema:
+            type: string
+            enum: [1mo, 3mo, 6mo, 1y]
+            default: 3mo
+      responses:
+        "200":
+          description: Stock detail with history and indicators
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockDetail"
+        "404":
+          description: Stock not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /screener/run:
+    post:
+      operationId: runScreener
+      tags: [screener]
+      summary: Run swing trade screener with custom criteria
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScreenerCriteria"
+      responses:
+        "200":
+          description: Screener results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScreenerResults"
+
+  /screener/presets:
+    get:
+      operationId: listScreenerPresets
+      tags: [screener]
+      summary: List built-in high-probability screener presets
+      responses:
+        "200":
+          description: List of preset screener configurations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScreenerPresetsResponse"
+
+  /signals:
+    get:
+      operationId: listSignals
+      tags: [signals]
+      summary: Get current high-probability swing trade signals
+      parameters:
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [BULLISH, BEARISH, ALL]
+            default: ALL
+        - name: minWinRate
+          in: query
+          schema:
+            type: number
+            default: 65
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: List of trade signals
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignalsResponse"
+
+  /signals/stats:
+    get:
+      operationId: getSignalStats
+      tags: [signals]
+      summary: Signal statistics - win rates, avg returns, setups breakdown
+      responses:
+        "200":
+          description: Signal performance statistics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignalStats"
+
+  /watchlist:
+    get:
+      operationId: getWatchlist
+      tags: [watchlist]
+      summary: Get user watchlist with live data
+      responses:
+        "200":
+          description: Watchlist items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WatchlistResponse"
+    post:
+      operationId: addToWatchlist
+      tags: [watchlist]
+      summary: Add stock to watchlist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddToWatchlistBody"
+      responses:
+        "201":
+          description: Item added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WatchlistItem"
+
+  /watchlist/{id}:
+    delete:
+      operationId: removeFromWatchlist
+      tags: [watchlist]
+      summary: Remove stock from watchlist
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Removed
+
+  /market/overview:
+    get:
+      operationId: getMarketOverview
+      tags: [market]
+      summary: Market overview - indices, breadth, top movers
+      responses:
+        "200":
+          description: Market overview data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MarketOverview"
+
+  /market/sectors:
+    get:
+      operationId: getSectorPerformance
+      tags: [market]
+      summary: Sector-wise performance breakdown
+      responses:
+        "200":
+          description: Sector performance data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SectorPerformanceResponse"
+
 components:
   schemas:
     HealthStatus:
@@ -31,6 +253,542 @@ components:
       properties:
         status:
           type: string
-      required:
-        - status
+      required: [status]
 
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required: [error]
+
+    TechnicalIndicators:
+      type: object
+      properties:
+        rsi14:
+          type: number
+          nullable: true
+        macdLine:
+          type: number
+          nullable: true
+        macdSignal:
+          type: number
+          nullable: true
+        macdHistogram:
+          type: number
+          nullable: true
+        ema20:
+          type: number
+          nullable: true
+        ema50:
+          type: number
+          nullable: true
+        ema200:
+          type: number
+          nullable: true
+        bbUpper:
+          type: number
+          nullable: true
+        bbMiddle:
+          type: number
+          nullable: true
+        bbLower:
+          type: number
+          nullable: true
+        adx14:
+          type: number
+          nullable: true
+        atr14:
+          type: number
+          nullable: true
+        volumeRatio:
+          type: number
+          nullable: true
+          description: Current volume / 20-day avg volume
+        stochK:
+          type: number
+          nullable: true
+        stochD:
+          type: number
+          nullable: true
+      required: []
+
+    Stock:
+      type: object
+      properties:
+        id:
+          type: integer
+        symbol:
+          type: string
+        name:
+          type: string
+        exchange:
+          type: string
+        sector:
+          type: string
+        currentPrice:
+          type: number
+        change:
+          type: number
+        changePct:
+          type: number
+        volume:
+          type: integer
+        marketCap:
+          type: number
+          nullable: true
+        high52w:
+          type: number
+          nullable: true
+        low52w:
+          type: number
+          nullable: true
+        indicators:
+          $ref: "#/components/schemas/TechnicalIndicators"
+        signalType:
+          type: string
+          nullable: true
+          description: "BULLISH, BEARISH, or null"
+        setupName:
+          type: string
+          nullable: true
+        winRate:
+          type: number
+          nullable: true
+        updatedAt:
+          type: string
+      required:
+        - id
+        - symbol
+        - name
+        - exchange
+        - sector
+        - currentPrice
+        - change
+        - changePct
+        - volume
+        - indicators
+        - updatedAt
+
+    StockListResponse:
+      type: object
+      properties:
+        stocks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Stock"
+        total:
+          type: integer
+        offset:
+          type: integer
+        limit:
+          type: integer
+      required: [stocks, total, offset, limit]
+
+    OHLCVBar:
+      type: object
+      properties:
+        date:
+          type: string
+        open:
+          type: number
+        high:
+          type: number
+        low:
+          type: number
+        close:
+          type: number
+        volume:
+          type: integer
+      required: [date, open, high, low, close, volume]
+
+    StockDetail:
+      type: object
+      properties:
+        stock:
+          $ref: "#/components/schemas/Stock"
+        history:
+          type: array
+          items:
+            $ref: "#/components/schemas/OHLCVBar"
+        supportLevel:
+          type: number
+          nullable: true
+        resistanceLevel:
+          type: number
+          nullable: true
+        targetPrice:
+          type: number
+          nullable: true
+        stopLoss:
+          type: number
+          nullable: true
+        riskRewardRatio:
+          type: number
+          nullable: true
+        analysis:
+          type: string
+          nullable: true
+      required: [stock, history]
+
+    ScreenerCriteria:
+      type: object
+      properties:
+        exchange:
+          type: string
+          enum: [NSE, BSE, ALL]
+          default: NSE
+        sectors:
+          type: array
+          items:
+            type: string
+        rsiMin:
+          type: number
+          nullable: true
+        rsiMax:
+          type: number
+          nullable: true
+        minVolumeFactor:
+          type: number
+          nullable: true
+          description: Min volume as multiple of 20-day avg (e.g. 1.5)
+        minAdx:
+          type: number
+          nullable: true
+        priceAboveEma:
+          type: string
+          nullable: true
+          enum: [EMA20, EMA50, EMA200]
+        macdCrossover:
+          type: boolean
+          nullable: true
+        bbBreakout:
+          type: boolean
+          nullable: true
+        minMarketCap:
+          type: number
+          nullable: true
+        minWinRate:
+          type: number
+          nullable: true
+      required: []
+
+    ScreenerResults:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/Stock"
+        totalMatched:
+          type: integer
+        criteria:
+          $ref: "#/components/schemas/ScreenerCriteria"
+        runAt:
+          type: string
+      required: [results, totalMatched, criteria, runAt]
+
+    ScreenerPreset:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        description:
+          type: string
+        criteria:
+          $ref: "#/components/schemas/ScreenerCriteria"
+        historicalWinRate:
+          type: number
+        avgReturn:
+          type: number
+        avgHoldingDays:
+          type: integer
+      required: [id, name, description, criteria, historicalWinRate, avgReturn, avgHoldingDays]
+
+    ScreenerPresetsResponse:
+      type: object
+      properties:
+        presets:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScreenerPreset"
+      required: [presets]
+
+    Signal:
+      type: object
+      properties:
+        id:
+          type: integer
+        symbol:
+          type: string
+        name:
+          type: string
+        exchange:
+          type: string
+        sector:
+          type: string
+        currentPrice:
+          type: number
+        signalType:
+          type: string
+          description: "BULLISH or BEARISH"
+        setupName:
+          type: string
+          description: "e.g. RSI Oversold Bounce, Breakout Pullback, MACD Crossover"
+        setupDescription:
+          type: string
+        winRate:
+          type: number
+        targetPrice:
+          type: number
+        stopLoss:
+          type: number
+        riskRewardRatio:
+          type: number
+        strength:
+          type: string
+          description: "STRONG, MODERATE, WEAK"
+        indicators:
+          $ref: "#/components/schemas/TechnicalIndicators"
+        generatedAt:
+          type: string
+      required:
+        - id
+        - symbol
+        - name
+        - exchange
+        - sector
+        - currentPrice
+        - signalType
+        - setupName
+        - setupDescription
+        - winRate
+        - targetPrice
+        - stopLoss
+        - riskRewardRatio
+        - strength
+        - indicators
+        - generatedAt
+
+    SignalsResponse:
+      type: object
+      properties:
+        signals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Signal"
+        total:
+          type: integer
+        lastUpdated:
+          type: string
+      required: [signals, total, lastUpdated]
+
+    SignalStats:
+      type: object
+      properties:
+        totalSignalsToday:
+          type: integer
+        bullishCount:
+          type: integer
+        bearishCount:
+          type: integer
+        avgWinRate:
+          type: number
+        setupBreakdown:
+          type: array
+          items:
+            type: object
+            properties:
+              setupName:
+                type: string
+              count:
+                type: integer
+              winRate:
+                type: number
+              avgReturn:
+                type: number
+            required: [setupName, count, winRate, avgReturn]
+        topSectors:
+          type: array
+          items:
+            type: object
+            properties:
+              sector:
+                type: string
+              signalCount:
+                type: integer
+            required: [sector, signalCount]
+      required:
+        - totalSignalsToday
+        - bullishCount
+        - bearishCount
+        - avgWinRate
+        - setupBreakdown
+        - topSectors
+
+    WatchlistItem:
+      type: object
+      properties:
+        id:
+          type: integer
+        symbol:
+          type: string
+        name:
+          type: string
+        exchange:
+          type: string
+        addedAt:
+          type: string
+        addedPrice:
+          type: number
+        currentPrice:
+          type: number
+        change:
+          type: number
+        changePct:
+          type: number
+        indicators:
+          $ref: "#/components/schemas/TechnicalIndicators"
+        signalType:
+          type: string
+          nullable: true
+      required:
+        - id
+        - symbol
+        - name
+        - exchange
+        - addedAt
+        - addedPrice
+        - currentPrice
+        - change
+        - changePct
+        - indicators
+
+    WatchlistResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WatchlistItem"
+        total:
+          type: integer
+      required: [items, total]
+
+    AddToWatchlistBody:
+      type: object
+      properties:
+        symbol:
+          type: string
+        exchange:
+          type: string
+          enum: [NSE, BSE]
+          default: NSE
+      required: [symbol]
+
+    MarketIndex:
+      type: object
+      properties:
+        name:
+          type: string
+        value:
+          type: number
+        change:
+          type: number
+        changePct:
+          type: number
+        high:
+          type: number
+        low:
+          type: number
+      required: [name, value, change, changePct, high, low]
+
+    TopMover:
+      type: object
+      properties:
+        symbol:
+          type: string
+        name:
+          type: string
+        currentPrice:
+          type: number
+        changePct:
+          type: number
+        volume:
+          type: integer
+      required: [symbol, name, currentPrice, changePct, volume]
+
+    MarketOverview:
+      type: object
+      properties:
+        indices:
+          type: array
+          items:
+            $ref: "#/components/schemas/MarketIndex"
+        marketBreadth:
+          type: object
+          properties:
+            advancers:
+              type: integer
+            decliners:
+              type: integer
+            unchanged:
+              type: integer
+            advanceDeclineRatio:
+              type: number
+          required: [advancers, decliners, unchanged, advanceDeclineRatio]
+        topGainers:
+          type: array
+          items:
+            $ref: "#/components/schemas/TopMover"
+        topLosers:
+          type: array
+          items:
+            $ref: "#/components/schemas/TopMover"
+        highVolumeStocks:
+          type: array
+          items:
+            $ref: "#/components/schemas/TopMover"
+        marketStatus:
+          type: string
+          description: "OPEN or CLOSED"
+        lastUpdated:
+          type: string
+      required:
+        - indices
+        - marketBreadth
+        - topGainers
+        - topLosers
+        - highVolumeStocks
+        - marketStatus
+        - lastUpdated
+
+    SectorPerformance:
+      type: object
+      properties:
+        sector:
+          type: string
+        changePct:
+          type: number
+        stockCount:
+          type: integer
+        advancers:
+          type: integer
+        decliners:
+          type: integer
+        signalCount:
+          type: integer
+      required: [sector, changePct, stockCount, advancers, decliners, signalCount]
+
+    SectorPerformanceResponse:
+      type: object
+      properties:
+        sectors:
+          type: array
+          items:
+            $ref: "#/components/schemas/SectorPerformance"
+        asOf:
+          type: string
+      required: [sectors, asOf]

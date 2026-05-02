@@ -1,8 +1,18 @@
 import { Router, type IRouter } from "express";
-import healthRouter from "./health";
+import healthRouter from "./health.js";
+import stocksRouter from "./stocks.js";
+import signalsRouter from "./signals.js";
+import screenerRouter from "./screener.js";
+import watchlistRouter from "./watchlist.js";
+import marketRouter from "./market.js";
 
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use(stocksRouter);
+router.use(signalsRouter);
+router.use(screenerRouter);
+router.use(watchlistRouter);
+router.use(marketRouter);
 
 export default router;

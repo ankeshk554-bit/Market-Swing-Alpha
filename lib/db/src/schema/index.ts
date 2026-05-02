@@ -1,20 +1,88 @@
-// Export your models here. Add one export per file
-// export * from "./posts";
-//
-// Each model/table should ideally be split into different files.
-// Each model/table should define a Drizzle table, insert schema, and types:
-//
-//   import { pgTable, text, serial } from "drizzle-orm/pg-core";
-//   import { createInsertSchema } from "drizzle-zod";
-//   import { z } from "zod/v4";
-//
-//   export const postsTable = pgTable("posts", {
-//     id: serial("id").primaryKey(),
-//     title: text("title").notNull(),
-//   });
-//
-//   export const insertPostSchema = createInsertSchema(postsTable).omit({ id: true });
-//   export type InsertPost = z.infer<typeof insertPostSchema>;
-//   export type Post = typeof postsTable.$inferSelect;
+import { pgTable, text, serial, real, integer, timestamp, boolean, jsonb } from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+import { z } from "zod/v4";
 
-export {}
+export const stocksTable = pgTable("stocks", {
+  id: serial("id").primaryKey(),
+  symbol: text("symbol").notNull().unique(),
+  name: text("name").notNull(),
+  exchange: text("exchange").notNull().default("NSE"),
+  sector: text("sector").notNull().default("Unknown"),
+  currentPrice: real("current_price"),
+  change: real("change"),
+  changePct: real("change_pct"),
+  volume: integer("volume"),
+  marketCap: real("market_cap"),
+  high52w: real("high_52w"),
+  low52w: real("low_52w"),
+  // Technical indicators
+  rsi14: real("rsi14"),
+  macdLine: real("macd_line"),
+  macdSignal: real("macd_signal"),
+  macdHistogram: real("macd_histogram"),
+  ema20: real("ema20"),
+  ema50: real("ema50"),
+  ema200: real("ema200"),
+  bbUpper: real("bb_upper"),
+  bbMiddle: real("bb_middle"),
+  bbLower: real("bb_lower"),
+  adx14: real("adx14"),
+  atr14: real("atr14"),
+  volumeRatio: real("volume_ratio"),
+  stochK: real("stoch_k"),
+  stochD: real("stoch_d"),
+  signalType: text("signal_type"),
+  setupName: text("setup_name"),
+  winRate: real("win_rate"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const signalsTable = pgTable("signals", {
+  id: serial("id").primaryKey(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull(),
+  exchange: text("exchange").notNull().default("NSE"),
+  sector: text("sector").notNull().default("Unknown"),
+  currentPrice: real("current_price").notNull(),
+  signalType: text("signal_type").notNull(), // BULLISH or BEARISH
+  setupName: text("setup_name").notNull(),
+  setupDescription: text("setup_description").notNull(),
+  winRate: real("win_rate").notNull(),
+  targetPrice: real("target_price").notNull(),
+  stopLoss: real("stop_loss").notNull(),
+  riskRewardRatio: real("risk_reward_ratio").notNull(),
+  strength: text("strength").notNull(), // STRONG, MODERATE, WEAK
+  indicators: jsonb("indicators").notNull().$type<Record<string, number | null>>(),
+  generatedAt: timestamp("generated_at").notNull().defaultNow(),
+  active: boolean("active").notNull().default(true),
+});
+
+export const watchlistTable = pgTable("watchlist", {
+  id: serial("id").primaryKey(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull(),
+  exchange: text("exchange").notNull().default("NSE"),
+  addedAt: timestamp("added_at").notNull().defaultNow(),
+  addedPrice: real("added_price").notNull(),
+});
+
+export const screenerPresetsTable = pgTable("screener_presets", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  criteria: jsonb("criteria").notNull().$type<Record<string, unknown>>(),
+  historicalWinRate: real("historical_win_rate").notNull(),
+  avgReturn: real("avg_return").notNull(),
+  avgHoldingDays: integer("avg_holding_days").notNull(),
+});
+
+export const insertStockSchema = createInsertSchema(stocksTable).omit({ id: true, updatedAt: true });
+export const insertSignalSchema = createInsertSchema(signalsTable).omit({ id: true, generatedAt: true });
+export const insertWatchlistSchema = createInsertSchema(watchlistTable).omit({ id: true, addedAt: true });
+
+export type Stock = typeof stocksTable.$inferSelect;
+export type InsertStock = z.infer<typeof insertStockSchema>;
+export type Signal = typeof signalsTable.$inferSelect;
+export type InsertSignal = z.infer<typeof insertSignalSchema>;
+export type WatchlistItem = typeof watchlistTable.$inferSelect;
+export type InsertWatchlist = z.infer<typeof insertWatchlistSchema>;

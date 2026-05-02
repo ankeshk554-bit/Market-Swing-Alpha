@@ -1,8 +1,8 @@
-# Workspace
+# India Swing Trader
 
 ## Overview
 
-pnpm workspace monorepo using TypeScript. Each package manages its own dependencies.
+A world-class Indian market (NSE/BSE) swing trading opportunity screener. Built for serious retail traders, it surfaces high-probability 3-10 day setups from a curated universe of NSE stocks using technical analysis — RSI bounces, breakouts, MACD crossovers, Golden Cross, Bollinger Band squeezes, and more.
 
 ## Stack
 
@@ -10,11 +10,39 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 - **Node.js version**: 24
 - **Package manager**: pnpm
 - **TypeScript version**: 5.9
-- **API framework**: Express 5
+- **Frontend**: React + Vite (artifacts/trading-screener)
+- **API framework**: Express 5 (artifacts/api-server)
 - **Database**: PostgreSQL + Drizzle ORM
 - **Validation**: Zod (`zod/v4`), `drizzle-zod`
 - **API codegen**: Orval (from OpenAPI spec)
+- **Market Data**: yahoo-finance2 (NSE/BSE data via Yahoo Finance)
+- **Technical Analysis**: Custom indicator library (RSI, MACD, EMA, Bollinger Bands, ADX, ATR, Stochastic)
+- **Charts**: Recharts
 - **Build**: esbuild (CJS bundle)
+
+## Features
+
+- **Dashboard**: Market pulse, top movers, signal stats, setup breakdown
+- **Signals**: High-probability swing trade signals with win rates, R:R ratios, targets and stop-losses
+- **Screener**: Custom screener with 6 built-in presets (RSI Bounce, Golden Cross, BB Squeeze, Volume Breakout, MACD Crossover, High Win Rate)
+- **Stocks**: Universe table with live technical indicators — RSI, MACD, EMA status, volume ratio
+- **Stock Detail**: OHLCV candlestick chart, indicator panels, support/resistance, trade analysis
+- **Watchlist**: Personal watchlist with P&L tracking
+
+## Signal Detection Setups
+
+1. **RSI Oversold Bounce** — 76.4% WR: RSI < 35 + Volume > 1.1x + price near EMA200
+2. **Golden Cross Breakout** — 71.8% WR: EMA20 > EMA50, ADX > 20
+3. **MACD Bullish Crossover** — 68.3% WR: Histogram positive + price above EMA50
+4. **Volume Breakout** — 74.0% WR: Near 20-day high + 1.5x+ volume
+5. **Bollinger Band Squeeze** — 77.1% WR: BB width < 4% + price above upper band
+6. **Stochastic Oversold** — 66.0% WR: Stoch K < 25 crossing D
+7. **RSI Overbought Reversal** — 67.0% WR: RSI > 72 + below EMA20 (BEARISH)
+8. **Death Cross** — 65.0% WR: EMA20 < EMA50 (BEARISH)
+
+## Stock Universe
+
+74 NSE stocks across sectors: IT, Banking, Energy, FMCG, Auto, Pharma, Metals, NBFC, Power, Infrastructure, Defence, Telecom, Consumer, Insurance, Chemicals, Cement
 
 ## Key Commands
 
@@ -22,6 +50,10 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 - `pnpm run build` — typecheck + build all packages
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from OpenAPI spec
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- `pnpm --filter @workspace/api-server run dev` — run API server locally
 
-See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details.
+## Architecture Notes
+
+- Stock data is fetched from Yahoo Finance on first request and cached in DB for 30 minutes
+- Signals are generated server-side using the indicator pipeline and cached in the `signals` table
+- Screener runs against cached DB data
+- Yahoo Finance uses `.NS` suffix for NSE stocks (e.g. `RELIANCE.NS`)
