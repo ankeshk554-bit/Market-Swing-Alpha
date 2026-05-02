@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useCallback } from "react";
 import { useListScreenerPresets, useRunScreener, ScreenerCriteria } from "@workspace/api-client-react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
@@ -16,9 +16,11 @@ import { PriceChange } from "@/components/price-change";
 import { RsiBadge } from "@/components/rsi-badge";
 import {
   Play, Loader2, Filter, TrendingUp, TrendingDown, Minus,
-  Activity, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown
+  Activity, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown, BarChart2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ScreenerChartPanel } from "@/components/screener-chart-panel";
+import { OrderDialog } from "@/components/order-dialog";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -87,6 +89,25 @@ export default function Screener() {
 
   const [criteria, setCriteria] = useState<ScreenerCriteria>({ exchange: "ALL" });
   const [vwapFilters, setVwapFilters] = useState({ aboveVwap: false, risingSlope: false, buyingFlow: false });
+
+  // Chart panel state
+  const [chartSymbol, setChartSymbol] = useState<string | null>(null);
+  const [chartName, setChartName]     = useState<string>("");
+  const [orderOpen, setOrderOpen]     = useState(false);
+  const [orderSymbol, setOrderSymbol] = useState("");
+  const [orderPrice, setOrderPrice]   = useState<number | undefined>();
+
+  const openChart = useCallback((sym: string, name: string, price?: number) => {
+    setChartSymbol(sym);
+    setChartName(name);
+    setOrderPrice(price);
+  }, []);
+
+  const openOrder = useCallback((sym: string, price?: number) => {
+    setOrderSymbol(sym);
+    setOrderPrice(price);
+    setOrderOpen(true);
+  }, []);
 
   // VWAP scan query
   const { data: vwapScan, isLoading: vwapLoading, refetch: refetchVwap, dataUpdatedAt } = useQuery<{ results: VWAPEntry[]; scannedAt: string }>({
@@ -508,26 +529,26 @@ export default function Screener() {
                           <TableHead>Flow</TableHead>
                           <TableHead>Signal</TableHead>
                           <SortHeader k="score" label="Score" />
+                          <TableHead></TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {sortedVwap.map(entry => (
                           <TableRow
                             key={entry.symbol}
-                            className={`hover:bg-muted/30 ${(entry as any).isPullback ? "border-l-2 border-l-amber-500/60" : ""}`}
+                            className={`hover:bg-muted/30 cursor-pointer ${(entry as any).isPullback ? "border-l-2 border-l-amber-500/60" : ""} ${chartSymbol === entry.symbol ? "bg-primary/5 border-l-2 border-l-primary" : ""}`}
+                            onClick={() => openChart(entry.symbol, entry.name, entry.currentPrice)}
                           >
                             <TableCell>
-                              <Link href={`/stocks/${entry.symbol}`} className="hover:text-primary">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-medium">{entry.symbol}</span>
-                                  {(entry as any).isPullback && (
-                                    <span className="text-[9px] font-bold bg-amber-950/60 text-amber-400 border border-amber-500/30 px-1 py-0.5 rounded">
-                                      PULLBACK
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-muted-foreground">{entry.sector}</div>
-                              </Link>
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-medium">{entry.symbol}</span>
+                                {(entry as any).isPullback && (
+                                  <span className="text-[9px] font-bold bg-amber-950/60 text-amber-400 border border-amber-500/30 px-1 py-0.5 rounded">
+                                    PULLBACK
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-muted-foreground">{entry.sector}</div>
                             </TableCell>
                             <TableCell className="font-mono text-sm">₹{entry.currentPrice.toFixed(2)}</TableCell>
                             <TableCell>
@@ -559,6 +580,17 @@ export default function Screener() {
                             <TableCell><BiasChip bias={entry.orderFlowBias} /></TableCell>
                             <TableCell><VwapSignalBadge signal={entry.vwapSignal} /></TableCell>
                             <TableCell><ScoreBar score={entry.score} /></TableCell>
+                            <TableCell onClick={e => e.stopPropagation()}>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 px-2 text-[10px] gap-1 text-muted-foreground hover:text-primary"
+                                onClick={() => openChart(entry.symbol, entry.name, entry.currentPrice)}
+                              >
+                                <BarChart2 className="h-3 w-3" />
+                                Chart
+                              </Button>
+                            </TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
@@ -577,11 +609,41 @@ export default function Screener() {
                 <div><span className="font-semibold text-foreground">Signal</span> — BULLISH = above +1σ band · BEARISH = below −1σ band · NEUTRAL = within bands</div>
                 <div><span className="font-semibold text-foreground">Score</span> — composite: Above VWAP (+2), Rising slope (+1), Buying flow (+1), Near VWAP (+1), Pullback (+1)</div>
                 <div><span className="font-semibold text-amber-400">PULLBACK</span> — price 0–2.5% above VWAP with buying flow · classic support-retest long entry</div>
+                <div><span className="font-semibold text-primary">Chart</span> — click any row or the Chart button to open the live chart panel (candlestick + EMA20/50/200 + VWAP + RSI + MACD)</div>
               </div>
             </Card>
           </div>
         </TabsContent>
       </Tabs>
+
+      {/* ── Live chart slide-over panel ───────────────────────────────── */}
+      {chartSymbol && (
+        <>
+          {/* Backdrop */}
+          <div
+            className="fixed inset-0 z-30 bg-black/40 backdrop-blur-[1px]"
+            onClick={() => setChartSymbol(null)}
+          />
+          <ScreenerChartPanel
+            symbol={chartSymbol}
+            name={chartName}
+            onClose={() => setChartSymbol(null)}
+            onBuy={() => {
+              setOrderSymbol(chartSymbol);
+              setOrderOpen(true);
+            }}
+          />
+        </>
+      )}
+
+      {/* Order dialog triggered from chart panel */}
+      <OrderDialog
+        open={orderOpen}
+        onClose={() => setOrderOpen(false)}
+        symbol={orderSymbol}
+        currentPrice={orderPrice}
+        defaultSide="BUY"
+      />
     </div>
   );
 }

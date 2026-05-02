@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { PriceChange } from "@/components/price-change";
 import { RsiBadge } from "@/components/rsi-badge";
 import { OrderDialog } from "@/components/order-dialog";
+import { RiskOverlay } from "@/components/risk-overlay";
 import {
   BookmarkPlus, Loader2, ArrowLeft, ExternalLink,
   Newspaper, Clock, Activity, BarChart3, TrendingUp, TrendingDown, Minus,
@@ -774,6 +775,13 @@ export default function StockDetail() {
             </CardContent>
           </Card>
 
+          {/* Risk Calculator */}
+          <RiskOverlay
+            symbol={stock.symbol}
+            currentPrice={liveQuote?.lp ?? stock.currentPrice}
+            stopLoss={data.stopLoss ?? undefined}
+          />
+
           {/* Moving Averages */}
           <Card>
             <CardHeader><span className="font-semibold text-base">Moving Averages</span></CardHeader>
@@ -799,8 +807,8 @@ export default function StockDetail() {
         symbol={stock.symbol}
         name={stock.name}
         currentPrice={liveQuote?.lp ?? stock.currentPrice}
-        suggestedTarget={data.analysis?.targetPrice ?? undefined}
-        suggestedStop={data.analysis?.stopLoss ?? undefined}
+        suggestedTarget={data.targetPrice ?? undefined}
+        suggestedStop={data.stopLoss ?? undefined}
         defaultSide={orderSide}
       />
     </div>
