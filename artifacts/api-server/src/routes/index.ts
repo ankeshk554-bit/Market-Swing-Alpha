@@ -7,6 +7,7 @@ import watchlistRouter from "./watchlist.js";
 import marketRouter from "./market.js";
 import notificationsRouter from "./notifications.js";
 import alertsRouter from "./alerts.js";
+import backtestRouter from "./backtest.js";
 
 const router: IRouter = Router();
 
@@ -18,5 +19,6 @@ router.use(watchlistRouter);
 router.use(marketRouter);
 router.use(notificationsRouter);
 router.use(alertsRouter);
+router.use(backtestRouter);
 
 export default router;

@@ -13,6 +13,7 @@ import Stocks from "@/pages/stocks";
 import StockDetail from "@/pages/stock-detail";
 import Watchlist from "@/pages/watchlist";
 import Alerts from "@/pages/alerts";
+import Backtest from "@/pages/backtest";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -34,6 +35,7 @@ function Router() {
         <Route path="/stocks/:symbol" component={StockDetail} />
         <Route path="/watchlist" component={Watchlist} />
         <Route path="/alerts" component={Alerts} />
+        <Route path="/backtest" component={Backtest} />
         <Route component={NotFound} />
       </Switch>
     </Layout>
