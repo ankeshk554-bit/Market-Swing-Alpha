@@ -1,4 +1,5 @@
 import { db, stocksTable, signalsTable, priceAlertsTable } from "@workspace/db";
+import { autoEnterPositions, checkAndExitPositions } from "./portfolioEngine.js";
 import { eq, and } from "drizzle-orm";
 import { STOCK_UNIVERSE } from "./stockUniverse.js";
 import { refreshStockData } from "./dataRefresher.js";
@@ -114,6 +115,12 @@ async function runRefreshCycle(): Promise<void> {
 
   // Check price alerts against refreshed prices
   await checkPriceAlerts();
+
+  // Portfolio: exit positions that hit target/stop, then enter new ones
+  await checkAndExitPositions();
+  if (newSignals.length > 0) {
+    await autoEnterPositions(newSignals);
+  }
 
   broadcastEvent({
     type: "refresh_complete",

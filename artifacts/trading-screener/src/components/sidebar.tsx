@@ -1,7 +1,7 @@
 import React from "react";
 import { Link, useLocation } from "wouter";
 import { ThemeToggle } from "./theme-toggle";
-import { Activity, BarChart2, Filter, List, Star, Bell, FlaskConical } from "lucide-react";
+import { Activity, BarChart2, Filter, List, Star, Bell, FlaskConical, Wallet } from "lucide-react";
 
 interface SidebarProps {
   className?: string;
@@ -18,6 +18,7 @@ export function Sidebar({ className }: SidebarProps) {
     { href: "/watchlist", label: "Watchlist", icon: BarChart2 },
     { href: "/alerts", label: "Price Alerts", icon: Bell },
     { href: "/backtest", label: "Backtesting", icon: FlaskConical },
+    { href: "/portfolio", label: "Virtual Portfolio", icon: Wallet },
   ];
 
   return (

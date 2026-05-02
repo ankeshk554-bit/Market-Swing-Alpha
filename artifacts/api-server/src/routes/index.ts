@@ -8,6 +8,7 @@ import marketRouter from "./market.js";
 import notificationsRouter from "./notifications.js";
 import alertsRouter from "./alerts.js";
 import backtestRouter from "./backtest.js";
+import portfolioRouter from "./portfolio.js";
 
 const router: IRouter = Router();
 
@@ -20,5 +21,6 @@ router.use(marketRouter);
 router.use(notificationsRouter);
 router.use(alertsRouter);
 router.use(backtestRouter);
+router.use(portfolioRouter);
 
 export default router;

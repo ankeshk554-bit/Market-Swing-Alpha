@@ -80,6 +80,63 @@ export const priceAlertsTable = pgTable("price_alerts", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+// Portfolio Simulation tables
+export const portfolioSettingsTable = pgTable("portfolio_settings", {
+  id: serial("id").primaryKey(),
+  startingCapital: real("starting_capital").notNull().default(1000000), // ₹10 lakh
+  currentCash: real("current_cash").notNull().default(1000000),
+  autoTrade: boolean("auto_trade").notNull().default(true),
+  maxPositions: integer("max_positions").notNull().default(8),
+  positionSizePct: real("position_size_pct").notNull().default(10), // 10% of capital per trade
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const portfolioPositionsTable = pgTable("portfolio_positions", {
+  id: serial("id").primaryKey(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull(),
+  sector: text("sector").notNull().default("Unknown"),
+  signalId: integer("signal_id"),
+  setupName: text("setup_name").notNull(),
+  signalType: text("signal_type").notNull(), // BULLISH | BEARISH
+  entryPrice: real("entry_price").notNull(),
+  quantity: integer("quantity").notNull(),
+  targetPrice: real("target_price").notNull(),
+  stopLoss: real("stop_loss").notNull(),
+  status: text("status").notNull().default("OPEN"), // OPEN | CLOSED | STOPPED | TARGET_HIT
+  exitPrice: real("exit_price"),
+  exitReason: text("exit_reason"),
+  pnl: real("pnl"),
+  pnlPct: real("pnl_pct"),
+  enteredAt: timestamp("entered_at").notNull().defaultNow(),
+  exitedAt: timestamp("exited_at"),
+});
+
+export const portfolioTransactionsTable = pgTable("portfolio_transactions", {
+  id: serial("id").primaryKey(),
+  type: text("type").notNull(), // BUY | SELL
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull(),
+  quantity: integer("quantity").notNull(),
+  price: real("price").notNull(),
+  amount: real("amount").notNull(), // quantity * price
+  pnl: real("pnl"), // only for SELL
+  pnlPct: real("pnl_pct"),
+  reason: text("reason").notNull(),
+  positionId: integer("position_id"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const portfolioSnapshotsTable = pgTable("portfolio_snapshots", {
+  id: serial("id").primaryKey(),
+  totalValue: real("total_value").notNull(),
+  cash: real("cash").notNull(),
+  investedValue: real("invested_value").notNull(),
+  pnl: real("pnl").notNull(),
+  pnlPct: real("pnl_pct").notNull(),
+  snapshotAt: timestamp("snapshot_at").notNull().defaultNow(),
+});
+
 export const screenerPresetsTable = pgTable("screener_presets", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
