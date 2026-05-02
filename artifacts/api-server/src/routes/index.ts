@@ -6,6 +6,7 @@ import screenerRouter from "./screener.js";
 import watchlistRouter from "./watchlist.js";
 import marketRouter from "./market.js";
 import notificationsRouter from "./notifications.js";
+import alertsRouter from "./alerts.js";
 
 const router: IRouter = Router();
 
@@ -16,5 +17,6 @@ router.use(screenerRouter);
 router.use(watchlistRouter);
 router.use(marketRouter);
 router.use(notificationsRouter);
+router.use(alertsRouter);
 
 export default router;

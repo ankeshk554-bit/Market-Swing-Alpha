@@ -1,7 +1,7 @@
 import React from "react";
 import { Link, useLocation } from "wouter";
 import { ThemeToggle } from "./theme-toggle";
-import { Activity, BarChart2, Filter, List, Star } from "lucide-react";
+import { Activity, BarChart2, Filter, List, Star, Bell } from "lucide-react";
 
 interface SidebarProps {
   className?: string;
@@ -16,6 +16,7 @@ export function Sidebar({ className }: SidebarProps) {
     { href: "/screener", label: "Screener", icon: Filter },
     { href: "/stocks", label: "Stocks", icon: List },
     { href: "/watchlist", label: "Watchlist", icon: BarChart2 },
+    { href: "/alerts", label: "Price Alerts", icon: Bell },
   ];
 
   return (

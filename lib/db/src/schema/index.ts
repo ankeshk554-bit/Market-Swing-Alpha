@@ -66,6 +66,20 @@ export const watchlistTable = pgTable("watchlist", {
   addedPrice: real("added_price").notNull(),
 });
 
+export const priceAlertsTable = pgTable("price_alerts", {
+  id: serial("id").primaryKey(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull(),
+  targetPrice: real("target_price").notNull(),
+  condition: text("condition").notNull(), // "ABOVE" | "BELOW"
+  notes: text("notes"),
+  triggered: boolean("triggered").notNull().default(false),
+  triggeredAt: timestamp("triggered_at"),
+  triggeredPrice: real("triggered_price"),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
 export const screenerPresetsTable = pgTable("screener_presets", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
@@ -79,6 +93,7 @@ export const screenerPresetsTable = pgTable("screener_presets", {
 export const insertStockSchema = createInsertSchema(stocksTable).omit({ id: true, updatedAt: true });
 export const insertSignalSchema = createInsertSchema(signalsTable).omit({ id: true, generatedAt: true });
 export const insertWatchlistSchema = createInsertSchema(watchlistTable).omit({ id: true, addedAt: true });
+export const insertPriceAlertSchema = createInsertSchema(priceAlertsTable).omit({ id: true, createdAt: true, triggeredAt: true, triggeredPrice: true });
 
 export type Stock = typeof stocksTable.$inferSelect;
 export type InsertStock = z.infer<typeof insertStockSchema>;
@@ -86,3 +101,5 @@ export type Signal = typeof signalsTable.$inferSelect;
 export type InsertSignal = z.infer<typeof insertSignalSchema>;
 export type WatchlistItem = typeof watchlistTable.$inferSelect;
 export type InsertWatchlist = z.infer<typeof insertWatchlistSchema>;
+export type PriceAlert = typeof priceAlertsTable.$inferSelect;
+export type InsertPriceAlert = z.infer<typeof insertPriceAlertSchema>;

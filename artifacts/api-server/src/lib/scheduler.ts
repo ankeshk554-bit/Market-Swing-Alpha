@@ -1,4 +1,4 @@
-import { db, stocksTable, signalsTable } from "@workspace/db";
+import { db, stocksTable, signalsTable, priceAlertsTable } from "@workspace/db";
 import { eq, and } from "drizzle-orm";
 import { STOCK_UNIVERSE } from "./stockUniverse.js";
 import { refreshStockData } from "./dataRefresher.js";
@@ -112,6 +112,9 @@ async function runRefreshCycle(): Promise<void> {
 
   lastRefreshAt = new Date();
 
+  // Check price alerts against refreshed prices
+  await checkPriceAlerts();
+
   broadcastEvent({
     type: "refresh_complete",
     data: {
@@ -137,6 +140,62 @@ async function runRefreshCycle(): Promise<void> {
   }
 
   logger.info({ refreshed, newSignals: newSignals.length }, "Scheduler: refresh cycle complete");
+}
+
+async function checkPriceAlerts(): Promise<void> {
+  try {
+    const activeAlerts = await db
+      .select()
+      .from(priceAlertsTable)
+      .where(and(eq(priceAlertsTable.active, true), eq(priceAlertsTable.triggered, false)));
+
+    if (activeAlerts.length === 0) return;
+
+    for (const alert of activeAlerts) {
+      const stockRow = await db
+        .select({ currentPrice: stocksTable.currentPrice })
+        .from(stocksTable)
+        .where(eq(stocksTable.symbol, alert.symbol))
+        .limit(1);
+
+      const currentPrice = stockRow[0]?.currentPrice;
+      if (!currentPrice) continue;
+
+      const triggered =
+        (alert.condition === "ABOVE" && currentPrice >= alert.targetPrice) ||
+        (alert.condition === "BELOW" && currentPrice <= alert.targetPrice);
+
+      if (triggered) {
+        await db
+          .update(priceAlertsTable)
+          .set({ triggered: true, triggeredAt: new Date(), triggeredPrice: currentPrice })
+          .where(eq(priceAlertsTable.id, alert.id));
+
+        const dir = alert.condition === "ABOVE" ? "📈" : "📉";
+        broadcastEvent({
+          type: "signal",
+          data: {
+            symbol: alert.symbol,
+            name: alert.name,
+            setupName: `Price Alert: ${alert.condition === "ABOVE" ? "Crossed Above" : "Fell Below"} ₹${alert.targetPrice}`,
+            signalType: alert.condition === "ABOVE" ? "BULLISH" : "BEARISH",
+            winRate: null,
+            isAlert: true,
+            alertId: alert.id,
+            targetPrice: alert.targetPrice,
+            currentPrice,
+            timestamp: new Date().toISOString(),
+            title: `${dir} ${alert.symbol} alert triggered`,
+            body: `${alert.name} hit ₹${currentPrice.toFixed(2)} (target: ₹${alert.targetPrice})`,
+          },
+        });
+
+        logger.info({ symbol: alert.symbol, targetPrice: alert.targetPrice, currentPrice }, "Price alert triggered");
+      }
+    }
+  } catch (err) {
+    logger.error({ err }, "Scheduler: error checking price alerts");
+  }
 }
 
 export function startScheduler(): void {
