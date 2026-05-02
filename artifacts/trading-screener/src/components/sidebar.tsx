@@ -1,7 +1,11 @@
 import React from "react";
 import { Link, useLocation } from "wouter";
 import { ThemeToggle } from "./theme-toggle";
-import { Activity, BarChart2, Filter, List, Star, Bell, FlaskConical, Wallet, Trophy, Newspaper } from "lucide-react";
+import { UniversalSearch } from "./universal-search";
+import {
+  Activity, BarChart2, Filter, List, Star, Bell,
+  FlaskConical, Wallet, Trophy, Newspaper, BookOpen,
+} from "lucide-react";
 
 interface SidebarProps {
   className?: string;
@@ -16,6 +20,7 @@ export function Sidebar({ className }: SidebarProps) {
     { href: "/screener", label: "Screener", icon: Filter },
     { href: "/stocks", label: "Stocks", icon: List },
     { href: "/watchlist", label: "Watchlist", icon: BarChart2 },
+    { href: "/journal", label: "Trade Journal", icon: BookOpen },
     { href: "/alerts", label: "Price Alerts", icon: Bell },
     { href: "/backtest", label: "Backtesting", icon: FlaskConical },
     { href: "/portfolio", label: "Virtual Portfolio", icon: Wallet },
@@ -31,8 +36,14 @@ export function Sidebar({ className }: SidebarProps) {
           <span>India Swing Trader</span>
         </div>
       </div>
-      <div className="flex-1 overflow-auto py-4">
-        <nav className="grid gap-1 px-2">
+
+      {/* Universal search */}
+      <div className="px-3 py-2.5 border-b">
+        <UniversalSearch />
+      </div>
+
+      <div className="flex-1 overflow-auto py-2">
+        <nav className="grid gap-0.5 px-2">
           {links.map((link) => {
             const isActive = location === link.href || (link.href !== "/" && location.startsWith(link.href));
             return (

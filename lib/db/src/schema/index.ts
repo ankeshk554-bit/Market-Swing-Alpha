@@ -147,10 +147,32 @@ export const screenerPresetsTable = pgTable("screener_presets", {
   avgHoldingDays: integer("avg_holding_days").notNull(),
 });
 
+export const tradeJournalTable = pgTable("trade_journal", {
+  id: serial("id").primaryKey(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull().default(""),
+  direction: text("direction").notNull(), // "BUY" | "SELL"
+  setup: text("setup").notNull().default("Manual"), // e.g. "RSI Oversold Bounce"
+  entryPrice: real("entry_price").notNull(),
+  exitPrice: real("exit_price"),
+  quantity: integer("quantity").notNull(),
+  targetPrice: real("target_price"),
+  stopLoss: real("stop_loss"),
+  status: text("status").notNull().default("OPEN"), // "OPEN" | "CLOSED" | "CANCELLED"
+  pnl: real("pnl"),
+  pnlPct: real("pnl_pct"),
+  shoonyaOrderId: text("shoonya_order_id"), // linked broker order ID if placed via Shoonya
+  notes: text("notes"),
+  enteredAt: timestamp("entered_at").notNull().defaultNow(),
+  exitedAt: timestamp("exited_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
 export const insertStockSchema = createInsertSchema(stocksTable).omit({ id: true, updatedAt: true });
 export const insertSignalSchema = createInsertSchema(signalsTable).omit({ id: true, generatedAt: true });
 export const insertWatchlistSchema = createInsertSchema(watchlistTable).omit({ id: true, addedAt: true });
 export const insertPriceAlertSchema = createInsertSchema(priceAlertsTable).omit({ id: true, createdAt: true, triggeredAt: true, triggeredPrice: true });
+export const insertTradeJournalSchema = createInsertSchema(tradeJournalTable).omit({ id: true, createdAt: true, enteredAt: true });
 
 export type Stock = typeof stocksTable.$inferSelect;
 export type InsertStock = z.infer<typeof insertStockSchema>;
@@ -160,3 +182,5 @@ export type WatchlistItem = typeof watchlistTable.$inferSelect;
 export type InsertWatchlist = z.infer<typeof insertWatchlistSchema>;
 export type PriceAlert = typeof priceAlertsTable.$inferSelect;
 export type InsertPriceAlert = z.infer<typeof insertPriceAlertSchema>;
+export type TradeJournalEntry = typeof tradeJournalTable.$inferSelect;
+export type InsertTradeJournal = z.infer<typeof insertTradeJournalSchema>;

@@ -291,6 +291,163 @@ export function getShoonyaStatus() {
   };
 }
 
+// ─── Order placement ─────────────────────────────────────────────────────────
+
+export interface ShoonyaOrder {
+  norenordno: string; // order ID
+  uid: string;
+  actid: string;
+  exch: string;
+  tsym: string;
+  qty: string;
+  prc: string;
+  trgprc?: string;
+  dscqty?: string;
+  prd: string;  // C=CNC, M=MIS, H=NRML
+  trantype: string; // B=Buy, S=Sell
+  prctyp: string; // LMT, MKT, SL-LMT, SL-MKT
+  ret: string;  // DAY, IOC, EOS
+  flqty?: string;
+  flprc?: string;
+  fillshares?: string;
+  avgprc?: string;
+  rejreason?: string;
+  exchordid?: string;
+  cancelsize?: string;
+  status: string;
+  ordenttm?: string;
+  exch_tm?: string;
+  remarks?: string;
+}
+
+export interface PlaceOrderParams {
+  symbol: string;
+  exchange?: string;
+  transactionType: "B" | "S";
+  quantity: number;
+  price: number;
+  triggerPrice?: number;
+  product: "C" | "M" | "H"; // CNC, MIS, NRML
+  priceType: "LMT" | "MKT" | "SL-LMT" | "SL-MKT";
+  retention?: "DAY" | "IOC";
+  remarks?: string;
+}
+
+export async function placeOrder(params: PlaceOrderParams): Promise<{ ok: boolean; orderId?: string; error?: string }> {
+  if (!state.susertoken || !state.userId) return { ok: false, error: "Not connected to Shoonya" };
+
+  const token = await resolveToken(params.symbol);
+  if (!token) return { ok: false, error: `Could not resolve token for ${params.symbol}` };
+
+  try {
+    const resp = await sPost("PlaceOrder", {
+      uid: state.userId,
+      actid: state.userId,
+      exch: params.exchange ?? "NSE",
+      tsym: params.symbol.includes("-EQ") ? params.symbol : `${params.symbol}-EQ`,
+      qty: String(params.quantity),
+      prc: String(params.price),
+      trgprc: params.triggerPrice ? String(params.triggerPrice) : "0",
+      dscqty: "0",
+      prd: params.product,
+      trantype: params.transactionType,
+      prctyp: params.priceType,
+      ret: params.retention ?? "DAY",
+      remarks: params.remarks ?? "IndiaSwingTrader",
+      ordersource: "API",
+    }, state.susertoken);
+
+    if (resp.stat !== "Ok") return { ok: false, error: resp.emsg ?? "Order placement failed" };
+    return { ok: true, orderId: resp.norenordno };
+  } catch (err: any) {
+    return { ok: false, error: err?.message ?? "Order placement error" };
+  }
+}
+
+export async function modifyOrder(orderId: string, params: Partial<PlaceOrderParams>): Promise<{ ok: boolean; error?: string }> {
+  if (!state.susertoken || !state.userId) return { ok: false, error: "Not connected to Shoonya" };
+  try {
+    const resp = await sPost("ModifyOrder", {
+      uid: state.userId,
+      actid: state.userId,
+      norenordno: orderId,
+      exch: params.exchange ?? "NSE",
+      tsym: params.symbol ? (params.symbol.includes("-EQ") ? params.symbol : `${params.symbol}-EQ`) : undefined,
+      qty: params.quantity ? String(params.quantity) : undefined,
+      prc: params.price ? String(params.price) : undefined,
+      trgprc: params.triggerPrice ? String(params.triggerPrice) : undefined,
+      prctyp: params.priceType,
+      ret: params.retention ?? "DAY",
+    }, state.susertoken);
+    if (resp.stat !== "Ok") return { ok: false, error: resp.emsg ?? "Modify failed" };
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message ?? "Modify error" };
+  }
+}
+
+export async function cancelOrder(orderId: string): Promise<{ ok: boolean; error?: string }> {
+  if (!state.susertoken || !state.userId) return { ok: false, error: "Not connected to Shoonya" };
+  try {
+    const resp = await sPost("CancelOrder", {
+      uid: state.userId,
+      norenordno: orderId,
+    }, state.susertoken);
+    if (resp.stat !== "Ok") return { ok: false, error: resp.emsg ?? "Cancel failed" };
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message ?? "Cancel error" };
+  }
+}
+
+export async function getOrderBook(): Promise<{ ok: boolean; orders?: ShoonyaOrder[]; error?: string }> {
+  if (!state.susertoken || !state.userId) return { ok: false, error: "Not connected" };
+  try {
+    const resp = await sPost("OrderBook", { uid: state.userId, prd: "ALL" }, state.susertoken);
+    if (resp.stat !== "Ok" && resp !== null && !Array.isArray(resp)) return { ok: false, error: resp.emsg ?? "Order book failed" };
+    return { ok: true, orders: Array.isArray(resp) ? resp : [] };
+  } catch (err: any) {
+    return { ok: false, error: err?.message };
+  }
+}
+
+export async function getPositions(): Promise<{ ok: boolean; positions?: any[]; error?: string }> {
+  if (!state.susertoken || !state.userId) return { ok: false, error: "Not connected" };
+  try {
+    const resp = await sPost("PositionBook", { uid: state.userId, actid: state.userId }, state.susertoken);
+    if (resp.stat !== "Ok" && !Array.isArray(resp)) return { ok: false, error: resp?.emsg ?? "Position book failed" };
+    return { ok: true, positions: Array.isArray(resp) ? resp : [] };
+  } catch (err: any) {
+    return { ok: false, error: err?.message };
+  }
+}
+
+export async function getFunds(): Promise<{ ok: boolean; funds?: any; error?: string }> {
+  if (!state.susertoken || !state.userId) return { ok: false, error: "Not connected" };
+  try {
+    const resp = await sPost("Limits", { uid: state.userId, actid: state.userId, prd: "C", seg: "EQ", exch: "NSE" }, state.susertoken);
+    if (resp.stat !== "Ok") return { ok: false, error: resp.emsg ?? "Limits failed" };
+    return { ok: true, funds: resp };
+  } catch (err: any) {
+    return { ok: false, error: err?.message };
+  }
+}
+
+export async function searchScrip(query: string, exchange = "NSE"): Promise<{ tsym: string; token: string; cname?: string; exch?: string; instname?: string }[]> {
+  if (!state.susertoken || !state.userId) return [];
+  try {
+    const resp = await sPost("SearchScrip", { uid: state.userId, stext: query, exch: exchange }, state.susertoken);
+    if (resp.stat !== "Ok" || !Array.isArray(resp.values)) return [];
+    return (resp.values as any[]).map(v => ({
+      tsym: v.tsym ?? "",
+      token: v.token ?? "",
+      cname: v.cname ?? "",
+      exch: v.exch ?? exchange,
+      instname: v.instname ?? "",
+    })).filter(v => v.tsym && v.token);
+  } catch { return []; }
+}
+
 export async function initShoonya() {
   const hasAll = !!(
     process.env.SHOONYA_USER_ID && process.env.SHOONYA_PASSWORD &&

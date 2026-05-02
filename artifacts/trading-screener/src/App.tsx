@@ -17,6 +17,7 @@ import Backtest from "@/pages/backtest";
 import Portfolio from "@/pages/portfolio";
 import Leaderboard from "@/pages/leaderboard";
 import News from "@/pages/news";
+import Journal from "@/pages/journal";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -42,6 +43,7 @@ function Router() {
         <Route path="/portfolio" component={Portfolio} />
         <Route path="/leaderboard" component={Leaderboard} />
         <Route path="/news" component={News} />
+        <Route path="/journal" component={Journal} />
         <Route component={NotFound} />
       </Switch>
     </Layout>

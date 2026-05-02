@@ -9,10 +9,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PriceChange } from "@/components/price-change";
 import { RsiBadge } from "@/components/rsi-badge";
+import { OrderDialog } from "@/components/order-dialog";
 import {
   BookmarkPlus, Loader2, ArrowLeft, ExternalLink,
   Newspaper, Clock, Activity, BarChart3, TrendingUp, TrendingDown, Minus,
-  Wifi, WifiOff, Radio
+  Wifi, WifiOff, Radio, ShoppingCart,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "wouter";
@@ -128,6 +129,8 @@ export default function StockDetail() {
   const [showAvwapPL, setShowAvwapPL] = useState(true);
   const [showAvwapSL, setShowAvwapSL] = useState(false);
   const [showBands, setShowBands] = useState(false);
+  const [orderOpen, setOrderOpen] = useState(false);
+  const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
 
   const { data, isLoading } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol } });
   const addToWatchlistMutation = useAddToWatchlist();
@@ -285,10 +288,30 @@ export default function StockDetail() {
               </div>
             )}
           </div>
-          <Button onClick={handleAddToWatchlist} disabled={addToWatchlistMutation.isPending} variant="outline">
-            {addToWatchlistMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <BookmarkPlus className="h-4 w-4 mr-2" />}
-            Watchlist
-          </Button>
+          <div className="flex flex-col gap-2">
+            <div className="flex gap-2">
+              <Button
+                onClick={() => { setOrderSide("BUY"); setOrderOpen(true); }}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 h-9 px-3"
+                size="sm"
+              >
+                <ShoppingCart className="h-3.5 w-3.5" />
+                BUY
+              </Button>
+              <Button
+                onClick={() => { setOrderSide("SELL"); setOrderOpen(true); }}
+                className="bg-rose-600 hover:bg-rose-700 text-white gap-1.5 h-9 px-3"
+                size="sm"
+              >
+                <ShoppingCart className="h-3.5 w-3.5" />
+                SELL
+              </Button>
+            </div>
+            <Button onClick={handleAddToWatchlist} disabled={addToWatchlistMutation.isPending} variant="outline" size="sm" className="h-9">
+              {addToWatchlistMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <BookmarkPlus className="h-4 w-4 mr-2" />}
+              Watchlist
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -769,6 +792,17 @@ export default function StockDetail() {
           </Card>
         </div>
       </div>
+
+      <OrderDialog
+        open={orderOpen}
+        onClose={() => setOrderOpen(false)}
+        symbol={stock.symbol}
+        name={stock.name}
+        currentPrice={liveQuote?.lp ?? stock.currentPrice}
+        suggestedTarget={data.analysis?.targetPrice ?? undefined}
+        suggestedStop={data.analysis?.stopLoss ?? undefined}
+        defaultSide={orderSide}
+      />
     </div>
   );
 }

@@ -1,5 +1,10 @@
 import { Router } from "express";
-import { getShoonyaStatus, shoonyaLogin, getRestQuote, subscribeLive } from "../lib/shoonya.js";
+import {
+  getShoonyaStatus, shoonyaLogin, getRestQuote, subscribeLive,
+  placeOrder, modifyOrder, cancelOrder, getOrderBook, getPositions, getFunds,
+  type PlaceOrderParams,
+} from "../lib/shoonya.js";
+import { z } from "zod/v4";
 
 const router = Router();
 
@@ -63,4 +68,74 @@ router.get("/live/stream", async (req, res) => {
   });
 });
 
+// ─── Order placement routes ───────────────────────────────────────────────────
+
+const PlaceOrderBody = z.object({
+  symbol: z.string().min(1),
+  exchange: z.string().default("NSE"),
+  transactionType: z.enum(["B", "S"]),
+  quantity: z.number().int().positive(),
+  price: z.number(),
+  triggerPrice: z.number().optional(),
+  product: z.enum(["C", "M", "H"]),
+  priceType: z.enum(["LMT", "MKT", "SL-LMT", "SL-MKT"]),
+  retention: z.enum(["DAY", "IOC"]).default("DAY"),
+  remarks: z.string().optional(),
+});
+
+// POST /api/live/order — place a new order
+router.post("/live/order", async (req, res) => {
+  const parsed = PlaceOrderBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid body", issues: parsed.error.issues });
+    return;
+  }
+  const result = await placeOrder(parsed.data as PlaceOrderParams);
+  if (!result.ok) { res.status(503).json({ error: result.error }); return; }
+  res.json({ ok: true, orderId: result.orderId });
+});
+
+// PUT /api/live/order/:orderId — modify order
+router.put("/live/order/:orderId", async (req, res) => {
+  const { orderId } = req.params;
+  const parsed = PlaceOrderBody.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid body" });
+    return;
+  }
+  const result = await modifyOrder(orderId, parsed.data as Partial<PlaceOrderParams>);
+  if (!result.ok) { res.status(503).json({ error: result.error }); return; }
+  res.json({ ok: true });
+});
+
+// DELETE /api/live/order/:orderId — cancel order
+router.delete("/live/order/:orderId", async (req, res) => {
+  const { orderId } = req.params;
+  const result = await cancelOrder(orderId);
+  if (!result.ok) { res.status(503).json({ error: result.error }); return; }
+  res.json({ ok: true });
+});
+
+// GET /api/live/orders — order book
+router.get("/live/orders", async (_req, res) => {
+  const result = await getOrderBook();
+  if (!result.ok) { res.status(503).json({ error: result.error }); return; }
+  res.json({ orders: result.orders ?? [] });
+});
+
+// GET /api/live/positions — position book
+router.get("/live/positions", async (_req, res) => {
+  const result = await getPositions();
+  if (!result.ok) { res.status(503).json({ error: result.error }); return; }
+  res.json({ positions: result.positions ?? [] });
+});
+
+// GET /api/live/funds — available margin/funds
+router.get("/live/funds", async (_req, res) => {
+  const result = await getFunds();
+  if (!result.ok) { res.status(503).json({ error: result.error }); return; }
+  res.json(result.funds);
+});
+
 export default router;
+
