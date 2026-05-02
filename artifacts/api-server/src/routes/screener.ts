@@ -1,9 +1,108 @@
 import { Router } from "express";
 import { db, stocksTable, screenerPresetsTable } from "@workspace/db";
-import { and, gte, lte, gt, eq, SQL, isNotNull } from "drizzle-orm";
+import { and, gte, lte, gt, eq, SQL } from "drizzle-orm";
 import { RunScreenerBody } from "@workspace/api-zod";
+import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
+import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
+import { computeCumulativeVWAP, computeAVWAP, computeOrderFlow } from "../lib/indicators.js";
 
 const router = Router();
+
+// ─── VWAP Scan Cache ─────────────────────────────────────────────────────────
+
+interface VWAPScanEntry {
+  symbol: string; name: string; sector: string; exchange: string;
+  currentPrice: number;
+  vwap: number; vwapUpper1: number; vwapLower1: number;
+  distancePct: number; aboveVwap: boolean;
+  slope: "rising" | "falling" | "flat";
+  orderFlowBias: "BUYING" | "SELLING" | "BALANCED";
+  buyPressurePct: number;
+  vwapSignal: "BULLISH" | "NEUTRAL" | "BEARISH";
+  avwapPeriodLow: number | null;
+  avwapPeriodLowDist: number | null;
+  score: number;
+}
+
+let vwapCache: { data: VWAPScanEntry[]; expiresAt: number } | null = null;
+const VWAP_TTL = 30 * 60 * 1000;
+
+async function withConcurrency<T>(tasks: (() => Promise<T>)[], limit: number): Promise<(T | null)[]> {
+  const results: (T | null)[] = new Array(tasks.length).fill(null);
+  let idx = 0;
+  async function worker() {
+    while (idx < tasks.length) {
+      const i = idx++;
+      try { results[i] = await tasks[i](); } catch { results[i] = null; }
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, worker));
+  return results;
+}
+
+async function runVWAPScan(): Promise<VWAPScanEntry[]> {
+  if (vwapCache && Date.now() < vwapCache.expiresAt) return vwapCache.data;
+
+  const tasks = STOCK_UNIVERSE.map(info => async (): Promise<VWAPScanEntry | null> => {
+    const bars = await fetchHistoricalBars(info.yahooSymbol, "3mo");
+    if (bars.length < 10) return null;
+
+    const vwapSeries = computeCumulativeVWAP(bars);
+    const orderFlow = computeOrderFlow(bars);
+
+    let periodLowIdx = 0;
+    for (let i = 1; i < bars.length; i++) {
+      if (bars[i].low < bars[periodLowIdx].low) periodLowIdx = i;
+    }
+    const avwapPL = computeAVWAP(bars, periodLowIdx);
+
+    const lastVwap = vwapSeries[vwapSeries.length - 1];
+    const lastPrice = bars[bars.length - 1].close;
+    const totalBuy = orderFlow.reduce((s, b) => s + b.buyVolume, 0);
+    const totalSell = orderFlow.reduce((s, b) => s + b.sellVolume, 0);
+    const buyPct = totalBuy + totalSell > 0 ? (totalBuy / (totalBuy + totalSell)) * 100 : 50;
+
+    const recentVwaps = vwapSeries.slice(-5).map(v => v.vwap);
+    const vwapSlope = recentVwaps.length >= 2 ? (recentVwaps.at(-1)! - recentVwaps[0]) / recentVwaps[0] * 100 : 0;
+    const slope: "rising" | "falling" | "flat" = vwapSlope > 0.05 ? "rising" : vwapSlope < -0.05 ? "falling" : "flat";
+
+    const distancePct = (lastPrice - lastVwap.vwap) / lastVwap.vwap * 100;
+    const orderFlowBias: "BUYING" | "SELLING" | "BALANCED" = buyPct > 55 ? "BUYING" : buyPct < 45 ? "SELLING" : "BALANCED";
+    const vwapSignal: "BULLISH" | "NEUTRAL" | "BEARISH" = lastPrice > lastVwap.upper1 ? "BULLISH" : lastPrice < lastVwap.lower1 ? "BEARISH" : "NEUTRAL";
+    const avwapPlCurrent = avwapPL[bars.length - 1] as number | null;
+    const avwapPlDist = avwapPlCurrent != null ? (lastPrice - avwapPlCurrent) / avwapPlCurrent * 100 : null;
+
+    // Composite score: higher = better VWAP setup for long trades
+    const score =
+      (lastPrice > lastVwap.vwap ? 2 : -2) +
+      (slope === "rising" ? 1 : slope === "falling" ? -1 : 0) +
+      (orderFlowBias === "BUYING" ? 1 : orderFlowBias === "SELLING" ? -1 : 0) +
+      (Math.abs(distancePct) < 1.5 ? 1 : 0); // near VWAP = pullback opportunity
+
+    return {
+      symbol: info.symbol, name: info.name, sector: info.sector, exchange: info.exchange,
+      currentPrice: parseFloat(lastPrice.toFixed(2)),
+      vwap: parseFloat(lastVwap.vwap.toFixed(2)),
+      vwapUpper1: parseFloat(lastVwap.upper1.toFixed(2)),
+      vwapLower1: parseFloat(lastVwap.lower1.toFixed(2)),
+      distancePct: parseFloat(distancePct.toFixed(2)),
+      aboveVwap: lastPrice > lastVwap.vwap,
+      slope,
+      orderFlowBias,
+      buyPressurePct: parseFloat(buyPct.toFixed(1)),
+      vwapSignal,
+      avwapPeriodLow: avwapPlCurrent != null ? parseFloat(avwapPlCurrent.toFixed(2)) : null,
+      avwapPeriodLowDist: avwapPlDist != null ? parseFloat(avwapPlDist.toFixed(2)) : null,
+      score,
+    };
+  });
+
+  const raw = await withConcurrency(tasks, 5);
+  const results = raw.filter((r): r is VWAPScanEntry => r !== null);
+  results.sort((a, b) => b.score - a.score);
+  vwapCache = { data: results, expiresAt: Date.now() + VWAP_TTL };
+  return results;
+}
 
 function stockToResponse(s: typeof stocksTable.$inferSelect) {
   return {
@@ -42,6 +141,12 @@ function stockToResponse(s: typeof stocksTable.$inferSelect) {
     updatedAt: s.updatedAt.toISOString(),
   };
 }
+
+// GET /api/screener/vwap-scan
+router.get("/screener/vwap-scan", async (req, res) => {
+  const results = await runVWAPScan();
+  res.json({ results, scannedAt: new Date().toISOString(), cached: !!(vwapCache && Date.now() < vwapCache.expiresAt - VWAP_TTL + 1000) });
+});
 
 // POST /api/screener/run
 router.post("/screener/run", async (req, res) => {

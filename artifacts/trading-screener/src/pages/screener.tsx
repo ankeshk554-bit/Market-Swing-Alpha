@@ -1,34 +1,174 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { useListScreenerPresets, useRunScreener, ScreenerCriteria } from "@workspace/api-client-react";
+import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Link } from "wouter";
 import { PriceChange } from "@/components/price-change";
 import { RsiBadge } from "@/components/rsi-badge";
-import { Play, Loader2, Save, Filter } from "lucide-react";
+import {
+  Play, Loader2, Filter, TrendingUp, TrendingDown, Minus,
+  Activity, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown
+} from "lucide-react";
 import { toast } from "sonner";
+
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+interface VWAPEntry {
+  symbol: string; name: string; sector: string; exchange: string;
+  currentPrice: number;
+  vwap: number; vwapUpper1: number; vwapLower1: number;
+  distancePct: number; aboveVwap: boolean;
+  slope: "rising" | "falling" | "flat";
+  orderFlowBias: "BUYING" | "SELLING" | "BALANCED";
+  buyPressurePct: number;
+  vwapSignal: "BULLISH" | "NEUTRAL" | "BEARISH";
+  avwapPeriodLow: number | null;
+  avwapPeriodLowDist: number | null;
+  score: number;
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function SlopeIcon({ slope }: { slope: string }) {
+  if (slope === "rising") return <TrendingUp className="h-3.5 w-3.5 text-emerald-400 inline" />;
+  if (slope === "falling") return <TrendingDown className="h-3.5 w-3.5 text-rose-400 inline" />;
+  return <Minus className="h-3.5 w-3.5 text-slate-400 inline" />;
+}
+
+function BiasChip({ bias }: { bias: string }) {
+  const cls = bias === "BUYING"
+    ? "bg-emerald-950/60 text-emerald-400 border-emerald-500/30"
+    : bias === "SELLING"
+    ? "bg-rose-950/60 text-rose-400 border-rose-500/30"
+    : "bg-slate-800/60 text-slate-400 border-slate-600/30";
+  return <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${cls}`}>{bias}</span>;
+}
+
+function VwapSignalBadge({ signal }: { signal: string }) {
+  return (
+    <Badge variant={signal === "BULLISH" ? "default" : signal === "BEARISH" ? "destructive" : "secondary"} className="text-[10px]">
+      {signal}
+    </Badge>
+  );
+}
+
+function ScoreBar({ score }: { score: number }) {
+  // score range roughly -4 to +4
+  const pct = Math.max(0, Math.min(100, ((score + 4) / 8) * 100));
+  const color = score >= 2 ? "bg-emerald-500" : score >= 0 ? "bg-blue-500" : score >= -2 ? "bg-amber-500" : "bg-rose-500";
+  return (
+    <div className="flex items-center gap-1.5">
+      <div className="w-16 h-1.5 bg-muted rounded-full overflow-hidden">
+        <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
+      </div>
+      <span className="text-[10px] font-mono text-muted-foreground">{score > 0 ? "+" : ""}{score}</span>
+    </div>
+  );
+}
+
+type SortKey = "score" | "distancePct" | "buyPressurePct" | "symbol" | "sector";
+
+// ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function Screener() {
   const { data: presets } = useListScreenerPresets();
   const runScreenerMutation = useRunScreener();
-  
-  const [criteria, setCriteria] = useState<ScreenerCriteria>({
-    exchange: "ALL",
+
+  const [criteria, setCriteria] = useState<ScreenerCriteria>({ exchange: "ALL" });
+  const [vwapFilters, setVwapFilters] = useState({ aboveVwap: false, risingSlope: false, buyingFlow: false });
+
+  // VWAP scan query
+  const { data: vwapScan, isLoading: vwapLoading, refetch: refetchVwap, dataUpdatedAt } = useQuery<{ results: VWAPEntry[]; scannedAt: string }>({
+    queryKey: ["vwap-scan"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/screener/vwap-scan`);
+      if (!r.ok) throw new Error("Failed to fetch VWAP scan");
+      return r.json();
+    },
+    staleTime: 30 * 60 * 1000,
+    retry: 1,
   });
+
+  // VWAP scan local sorting/filtering
+  const [sortKey, setSortKey] = useState<SortKey>("score");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [sectorFilter, setSectorFilter] = useState("ALL");
+  const [signalFilter, setSignalFilter] = useState("ALL");
+
+  const sectors = useMemo(() => {
+    const s = new Set((vwapScan?.results ?? []).map(r => r.sector));
+    return ["ALL", ...Array.from(s).sort()];
+  }, [vwapScan]);
+
+  const sortedVwap = useMemo(() => {
+    let data = vwapScan?.results ?? [];
+    if (sectorFilter !== "ALL") data = data.filter(r => r.sector === sectorFilter);
+    if (signalFilter !== "ALL") data = data.filter(r => r.vwapSignal === signalFilter);
+    return [...data].sort((a, b) => {
+      const av = a[sortKey as keyof VWAPEntry] as number | string;
+      const bv = b[sortKey as keyof VWAPEntry] as number | string;
+      const cmp = typeof av === "string" ? av.localeCompare(bv as string) : (av as number) - (bv as number);
+      return sortDir === "desc" ? -cmp : cmp;
+    });
+  }, [vwapScan, sortKey, sortDir, sectorFilter, signalFilter]);
+
+  function toggleSort(key: SortKey) {
+    if (sortKey === key) setSortDir(d => d === "desc" ? "asc" : "desc");
+    else { setSortKey(key); setSortDir("desc"); }
+  }
+
+  function SortHeader({ k, label }: { k: SortKey; label: string }) {
+    const active = sortKey === k;
+    return (
+      <TableHead className="cursor-pointer select-none" onClick={() => toggleSort(k)}>
+        <span className="flex items-center gap-1">
+          {label}
+          {active
+            ? (sortDir === "desc" ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />)
+            : <ArrowUpDown className="h-3 w-3 opacity-40" />}
+        </span>
+      </TableHead>
+    );
+  }
+
+  // VWAP data map for enriching screener results
+  const vwapMap = useMemo(() => {
+    const m = new Map<string, VWAPEntry>();
+    (vwapScan?.results ?? []).forEach(r => m.set(r.symbol, r));
+    return m;
+  }, [vwapScan]);
+
+  // Apply VWAP post-filters to screener results
+  const screenerResults = useMemo(() => {
+    let results = runScreenerMutation.data?.results ?? [];
+    if (vwapFilters.aboveVwap || vwapFilters.risingSlope || vwapFilters.buyingFlow) {
+      results = results.filter(stock => {
+        const v = vwapMap.get(stock.symbol);
+        if (!v) return !vwapFilters.aboveVwap && !vwapFilters.risingSlope && !vwapFilters.buyingFlow;
+        if (vwapFilters.aboveVwap && !v.aboveVwap) return false;
+        if (vwapFilters.risingSlope && v.slope !== "rising") return false;
+        if (vwapFilters.buyingFlow && v.orderFlowBias !== "BUYING") return false;
+        return true;
+      });
+    }
+    return results;
+  }, [runScreenerMutation.data, vwapMap, vwapFilters]);
 
   const handleRun = () => {
     runScreenerMutation.mutate({ data: criteria }, {
-      onSuccess: () => {
-        toast.success("Screener run successfully");
-      },
-      onError: () => {
-        toast.error("Failed to run screener");
-      }
+      onSuccess: () => toast.success("Screener run successfully"),
+      onError: () => toast.error("Failed to run screener"),
     });
   };
 
@@ -37,14 +177,15 @@ export default function Screener() {
     runScreenerMutation.mutate({ data: preset.criteria });
   };
 
+  const anyVwapFilter = vwapFilters.aboveVwap || vwapFilters.risingSlope || vwapFilters.buyingFlow;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Screener</h1>
-          <p className="text-muted-foreground">Find stocks matching your technical criteria</p>
+          <p className="text-muted-foreground">Find stocks matching your technical & volume-flow criteria</p>
         </div>
-        
         <div className="flex items-center gap-2 overflow-x-auto pb-2 md:pb-0">
           {presets?.presets.map(preset => (
             <Button key={preset.id} variant="outline" size="sm" onClick={() => loadPreset(preset)}>
@@ -54,171 +195,360 @@ export default function Screener() {
         </div>
       </div>
 
-      <div className="grid gap-6 md:grid-cols-4">
-        <Card className="md:col-span-1">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2"><Filter className="h-4 w-4" /> Filters</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <Label>Exchange</Label>
-              <Select 
-                value={criteria.exchange || "ALL"} 
-                onValueChange={(val: any) => setCriteria({ ...criteria, exchange: val })}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ALL">All Exchanges</SelectItem>
-                  <SelectItem value="NSE">NSE</SelectItem>
-                  <SelectItem value="BSE">BSE</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            
-            <div className="space-y-2">
-              <Label>RSI Range</Label>
-              <div className="flex items-center gap-2">
-                <Input 
-                  type="number" 
-                  placeholder="Min" 
-                  value={criteria.rsiMin || ""} 
-                  onChange={(e) => setCriteria({ ...criteria, rsiMin: e.target.value ? Number(e.target.value) : null })}
-                />
-                <span>-</span>
-                <Input 
-                  type="number" 
-                  placeholder="Max" 
-                  value={criteria.rsiMax || ""} 
-                  onChange={(e) => setCriteria({ ...criteria, rsiMax: e.target.value ? Number(e.target.value) : null })}
-                />
-              </div>
-            </div>
+      <Tabs defaultValue="screener">
+        <TabsList>
+          <TabsTrigger value="screener" className="gap-1.5"><Filter className="h-3.5 w-3.5" />Custom Screener</TabsTrigger>
+          <TabsTrigger value="vwap-scan" className="gap-1.5">
+            <Activity className="h-3.5 w-3.5" />VWAP Scan
+            {vwapScan && <span className="ml-1 bg-primary/20 text-primary text-[9px] px-1.5 py-0.5 rounded-full font-bold">{vwapScan.results.length}</span>}
+          </TabsTrigger>
+        </TabsList>
 
-            <div className="space-y-2">
-              <Label>Min Volume Factor</Label>
-              <Input 
-                type="number" 
-                placeholder="e.g. 1.5 (150% of avg)" 
-                step="0.1"
-                value={criteria.minVolumeFactor || ""} 
-                onChange={(e) => setCriteria({ ...criteria, minVolumeFactor: e.target.value ? Number(e.target.value) : null })}
-              />
-            </div>
-            
-            <div className="space-y-2">
-              <Label>Price Relative to EMA</Label>
-              <Select 
-                value={criteria.priceAboveEma || "none"} 
-                onValueChange={(val: any) => setCriteria({ ...criteria, priceAboveEma: val === "none" ? null : val })}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder="Select EMA" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No Filter</SelectItem>
-                  <SelectItem value="EMA20">Above EMA 20</SelectItem>
-                  <SelectItem value="EMA50">Above EMA 50</SelectItem>
-                  <SelectItem value="EMA200">Above EMA 200</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+        {/* ── Custom Screener ──────────────────────────────────────────── */}
+        <TabsContent value="screener" className="mt-4">
+          <div className="grid gap-6 md:grid-cols-4">
+            <Card className="md:col-span-1">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base"><Filter className="h-4 w-4" />Filters</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <Label>Exchange</Label>
+                  <Select value={criteria.exchange || "ALL"} onValueChange={(val: any) => setCriteria({ ...criteria, exchange: val })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">All Exchanges</SelectItem>
+                      <SelectItem value="NSE">NSE</SelectItem>
+                      <SelectItem value="BSE">BSE</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
 
-            <div className="flex items-center space-x-2 pt-2">
-              <Checkbox 
-                id="macd" 
-                checked={criteria.macdCrossover || false}
-                onCheckedChange={(c) => setCriteria({ ...criteria, macdCrossover: c ? true : null })}
-              />
-              <Label htmlFor="macd">MACD Bullish Crossover</Label>
-            </div>
-            
-            <div className="flex items-center space-x-2">
-              <Checkbox 
-                id="bb" 
-                checked={criteria.bbBreakout || false}
-                onCheckedChange={(c) => setCriteria({ ...criteria, bbBreakout: c ? true : null })}
-              />
-              <Label htmlFor="bb">Bollinger Band Breakout</Label>
-            </div>
-            
-          </CardContent>
-          <CardFooter>
-            <Button className="w-full" onClick={handleRun} disabled={runScreenerMutation.isPending}>
-              {runScreenerMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Play className="h-4 w-4 mr-2" />}
-              Run Screener
-            </Button>
-          </CardFooter>
-        </Card>
-        
-        <Card className="md:col-span-3">
-          <CardHeader>
-            <div className="flex items-center justify-between">
-              <div>
-                <CardTitle>Results</CardTitle>
-                <CardDescription>
-                  {runScreenerMutation.data ? `${runScreenerMutation.data.totalMatched} stocks matched your criteria` : "Run the screener to see results"}
-                </CardDescription>
+                <div className="space-y-2">
+                  <Label>RSI Range</Label>
+                  <div className="flex items-center gap-2">
+                    <Input type="number" placeholder="Min" value={criteria.rsiMin || ""}
+                      onChange={e => setCriteria({ ...criteria, rsiMin: e.target.value ? Number(e.target.value) : null })} />
+                    <span className="text-muted-foreground">–</span>
+                    <Input type="number" placeholder="Max" value={criteria.rsiMax || ""}
+                      onChange={e => setCriteria({ ...criteria, rsiMax: e.target.value ? Number(e.target.value) : null })} />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Label>Min Volume Factor</Label>
+                  <Input type="number" placeholder="e.g. 1.5" step="0.1" value={criteria.minVolumeFactor || ""}
+                    onChange={e => setCriteria({ ...criteria, minVolumeFactor: e.target.value ? Number(e.target.value) : null })} />
+                </div>
+
+                <div className="space-y-2">
+                  <Label>Price vs EMA</Label>
+                  <Select value={criteria.priceAboveEma || "none"} onValueChange={(val: any) => setCriteria({ ...criteria, priceAboveEma: val === "none" ? null : val })}>
+                    <SelectTrigger><SelectValue placeholder="No Filter" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">No Filter</SelectItem>
+                      <SelectItem value="EMA20">Above EMA 20</SelectItem>
+                      <SelectItem value="EMA50">Above EMA 50</SelectItem>
+                      <SelectItem value="EMA200">Above EMA 200</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center space-x-2">
+                    <Checkbox id="macd" checked={criteria.macdCrossover || false}
+                      onCheckedChange={c => setCriteria({ ...criteria, macdCrossover: c ? true : null })} />
+                    <Label htmlFor="macd">MACD Bullish Crossover</Label>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <Checkbox id="bb" checked={criteria.bbBreakout || false}
+                      onCheckedChange={c => setCriteria({ ...criteria, bbBreakout: c ? true : null })} />
+                    <Label htmlFor="bb">Bollinger Band Breakout</Label>
+                  </div>
+                </div>
+
+                {/* Volume Flow section */}
+                <div className="border-t pt-3 space-y-2">
+                  <div className="flex items-center gap-1.5 text-sm font-semibold text-purple-400 mb-2">
+                    <Activity className="h-3.5 w-3.5" /> Volume Flow
+                    {vwapLoading && <Loader2 className="h-3 w-3 animate-spin ml-1 text-muted-foreground" />}
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <Checkbox id="aboveVwap" checked={vwapFilters.aboveVwap}
+                      onCheckedChange={c => setVwapFilters(f => ({ ...f, aboveVwap: !!c }))} />
+                    <Label htmlFor="aboveVwap">Price above VWAP</Label>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <Checkbox id="risingSlope" checked={vwapFilters.risingSlope}
+                      onCheckedChange={c => setVwapFilters(f => ({ ...f, risingSlope: !!c }))} />
+                    <Label htmlFor="risingSlope">VWAP slope rising</Label>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <Checkbox id="buyingFlow" checked={vwapFilters.buyingFlow}
+                      onCheckedChange={c => setVwapFilters(f => ({ ...f, buyingFlow: !!c }))} />
+                    <Label htmlFor="buyingFlow">Buying order flow</Label>
+                  </div>
+                  {anyVwapFilter && !vwapScan && (
+                    <p className="text-[10px] text-muted-foreground">Loading VWAP data — results will update automatically.</p>
+                  )}
+                </div>
+              </CardContent>
+              <CardFooter>
+                <Button className="w-full" onClick={handleRun} disabled={runScreenerMutation.isPending}>
+                  {runScreenerMutation.isPending
+                    ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    : <Play className="h-4 w-4 mr-2" />}
+                  Run Screener
+                </Button>
+              </CardFooter>
+            </Card>
+
+            <Card className="md:col-span-3">
+              <CardHeader>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <CardTitle>Results</CardTitle>
+                    <CardDescription>
+                      {runScreenerMutation.data
+                        ? `${screenerResults.length} stock${screenerResults.length !== 1 ? "s" : ""} matched${anyVwapFilter ? " (VWAP filtered)" : ""}`
+                        : "Run the screener to see results"}
+                    </CardDescription>
+                  </div>
+                  {anyVwapFilter && runScreenerMutation.data && (
+                    <Badge variant="secondary" className="text-purple-400 border-purple-500/30 bg-purple-950/30 gap-1">
+                      <Activity className="h-3 w-3" /> Volume Flow Active
+                    </Badge>
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent>
+                {runScreenerMutation.isPending ? (
+                  <div className="h-64 flex items-center justify-center">
+                    <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+                  </div>
+                ) : screenerResults.length > 0 ? (
+                  <div className="rounded-md border overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Symbol</TableHead>
+                          <TableHead>Price</TableHead>
+                          <TableHead>Change</TableHead>
+                          <TableHead>RSI</TableHead>
+                          <TableHead>Vol Ratio</TableHead>
+                          <TableHead>VWAP</TableHead>
+                          <TableHead>Slope</TableHead>
+                          <TableHead>Flow</TableHead>
+                          <TableHead>Signal</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {screenerResults.map(stock => {
+                          const v = vwapMap.get(stock.symbol);
+                          return (
+                            <TableRow key={stock.id}>
+                              <TableCell>
+                                <Link href={`/stocks/${stock.symbol}`} className="font-medium hover:underline hover:text-primary">
+                                  <div>{stock.symbol}</div>
+                                  <div className="text-[10px] text-muted-foreground">{stock.sector}</div>
+                                </Link>
+                              </TableCell>
+                              <TableCell className="font-mono text-sm">₹{stock.currentPrice.toFixed(2)}</TableCell>
+                              <TableCell><PriceChange change={stock.change} changePct={stock.changePct} /></TableCell>
+                              <TableCell><RsiBadge value={stock.indicators.rsi14} /></TableCell>
+                              <TableCell className="font-mono text-sm">
+                                {stock.indicators.volumeRatio ? `${stock.indicators.volumeRatio.toFixed(1)}x` : "—"}
+                              </TableCell>
+                              <TableCell>
+                                {v ? (
+                                  <div>
+                                    <div className={`text-xs font-mono ${v.aboveVwap ? "text-emerald-400" : "text-rose-400"}`}>
+                                      {v.aboveVwap ? "▲" : "▼"} {Math.abs(v.distancePct).toFixed(1)}%
+                                    </div>
+                                    <div className="text-[10px] text-muted-foreground">₹{v.vwap.toFixed(0)}</div>
+                                  </div>
+                                ) : <span className="text-muted-foreground text-xs">—</span>}
+                              </TableCell>
+                              <TableCell>
+                                {v ? <SlopeIcon slope={v.slope} /> : <span className="text-muted-foreground text-xs">—</span>}
+                              </TableCell>
+                              <TableCell>
+                                {v ? <BiasChip bias={v.orderFlowBias} /> : <span className="text-muted-foreground text-xs">—</span>}
+                              </TableCell>
+                              <TableCell>
+                                {stock.signalType
+                                  ? <span className={stock.signalType === "BULLISH" ? "text-green-500 text-xs font-bold" : "text-red-500 text-xs font-bold"}>{stock.signalType}</span>
+                                  : "—"}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                ) : (
+                  <div className="h-64 flex flex-col items-center justify-center text-muted-foreground bg-muted/20 rounded-md border border-dashed">
+                    <Filter className="h-8 w-8 mb-2 opacity-30" />
+                    {runScreenerMutation.data ? "No stocks match the current criteria." : "Define criteria and click Run to see opportunities."}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        {/* ── VWAP Scan Tab ─────────────────────────────────────────────── */}
+        <TabsContent value="vwap-scan" className="mt-4">
+          <div className="space-y-4">
+            {/* Summary stats */}
+            {vwapScan && (() => {
+              const bullish = vwapScan.results.filter(r => r.vwapSignal === "BULLISH").length;
+              const bearish = vwapScan.results.filter(r => r.vwapSignal === "BEARISH").length;
+              const aboveVwap = vwapScan.results.filter(r => r.aboveVwap).length;
+              const buying = vwapScan.results.filter(r => r.orderFlowBias === "BUYING").length;
+              const total = vwapScan.results.length;
+              return (
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  {[
+                    { label: "Above VWAP", value: `${aboveVwap}/${total}`, sub: `${((aboveVwap/total)*100).toFixed(0)}% of stocks`, color: "text-emerald-400" },
+                    { label: "VWAP Bullish", value: bullish, sub: `price above +1σ band`, color: "text-emerald-400" },
+                    { label: "VWAP Bearish", value: bearish, sub: `price below −1σ band`, color: "text-rose-400" },
+                    { label: "Buying Flow", value: `${buying}/${total}`, sub: `net buying pressure`, color: "text-blue-400" },
+                  ].map(card => (
+                    <Card key={card.label} className="py-3 px-4">
+                      <div className="text-xs text-muted-foreground">{card.label}</div>
+                      <div className={`text-2xl font-bold font-mono mt-0.5 ${card.color}`}>{card.value}</div>
+                      <div className="text-[10px] text-muted-foreground mt-0.5">{card.sub}</div>
+                    </Card>
+                  ))}
+                </div>
+              );
+            })()}
+
+            <Card>
+              <CardHeader className="pb-3 border-b">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Activity className="h-4 w-4 text-purple-400" />
+                    <span className="font-semibold">VWAP Scan — All Stocks</span>
+                    {vwapScan && (
+                      <span className="text-xs text-muted-foreground">
+                        updated {new Date(vwapScan.scannedAt).toLocaleTimeString()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Select value={sectorFilter} onValueChange={setSectorFilter}>
+                      <SelectTrigger className="w-36 h-7 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {sectors.map(s => <SelectItem key={s} value={s} className="text-xs">{s}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                    <Select value={signalFilter} onValueChange={setSignalFilter}>
+                      <SelectTrigger className="w-32 h-7 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="ALL" className="text-xs">All Signals</SelectItem>
+                        <SelectItem value="BULLISH" className="text-xs">Bullish</SelectItem>
+                        <SelectItem value="NEUTRAL" className="text-xs">Neutral</SelectItem>
+                        <SelectItem value="BEARISH" className="text-xs">Bearish</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => refetchVwap()}>
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                {vwapLoading ? (
+                  <div className="p-6 space-y-3">
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground mb-4">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Fetching VWAP data for all stocks — this takes ~30 seconds on first load…
+                    </div>
+                    {[...Array(8)].map((_, i) => <Skeleton key={i} className="h-10 w-full" />)}
+                  </div>
+                ) : !vwapScan?.results.length ? (
+                  <div className="h-40 flex items-center justify-center text-muted-foreground text-sm">
+                    No data available. Try refreshing.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <SortHeader k="symbol" label="Symbol" />
+                          <TableHead>Price</TableHead>
+                          <SortHeader k="distancePct" label="vs VWAP" />
+                          <TableHead>VWAP</TableHead>
+                          <TableHead>Slope</TableHead>
+                          <SortHeader k="buyPressurePct" label="Buy%" />
+                          <TableHead>Flow</TableHead>
+                          <TableHead>Signal</TableHead>
+                          <SortHeader k="score" label="Score" />
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {sortedVwap.map(entry => (
+                          <TableRow key={entry.symbol} className="hover:bg-muted/30">
+                            <TableCell>
+                              <Link href={`/stocks/${entry.symbol}`} className="hover:text-primary">
+                                <div className="font-medium">{entry.symbol}</div>
+                                <div className="text-[10px] text-muted-foreground">{entry.sector}</div>
+                              </Link>
+                            </TableCell>
+                            <TableCell className="font-mono text-sm">₹{entry.currentPrice.toFixed(2)}</TableCell>
+                            <TableCell>
+                              <div className={`text-sm font-mono font-bold ${entry.aboveVwap ? "text-emerald-400" : "text-rose-400"}`}>
+                                {entry.aboveVwap ? "▲" : "▼"} {Math.abs(entry.distancePct).toFixed(2)}%
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="text-xs font-mono text-muted-foreground">₹{entry.vwap.toFixed(2)}</div>
+                              <div className="text-[10px] text-muted-foreground/60">
+                                +1σ ₹{entry.vwapUpper1.toFixed(0)} / −1σ ₹{entry.vwapLower1.toFixed(0)}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex items-center gap-1">
+                                <SlopeIcon slope={entry.slope} />
+                                <span className="text-xs capitalize">{entry.slope}</span>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="text-sm font-mono">{entry.buyPressurePct.toFixed(0)}%</div>
+                              <div className="w-12 h-1 bg-muted rounded-full mt-1 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${entry.buyPressurePct > 50 ? "bg-emerald-500" : "bg-rose-500"}`}
+                                  style={{ width: `${entry.buyPressurePct}%` }}
+                                />
+                              </div>
+                            </TableCell>
+                            <TableCell><BiasChip bias={entry.orderFlowBias} /></TableCell>
+                            <TableCell><VwapSignalBadge signal={entry.vwapSignal} /></TableCell>
+                            <TableCell><ScoreBar score={entry.score} /></TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Legend */}
+            <Card className="p-4">
+              <div className="flex flex-wrap gap-x-8 gap-y-2 text-xs text-muted-foreground">
+                <div><span className="font-semibold text-foreground">vs VWAP</span> — % distance of current price from cumulative VWAP (3-month anchor)</div>
+                <div><span className="font-semibold text-foreground">Slope</span> — direction of VWAP over last 5 sessions</div>
+                <div><span className="font-semibold text-foreground">Buy%</span> — estimated buying volume as % of total (Close position in H-L range)</div>
+                <div><span className="font-semibold text-foreground">Signal</span> — BULLISH = above +1σ band · BEARISH = below −1σ band · NEUTRAL = within bands</div>
+                <div><span className="font-semibold text-foreground">Score</span> — composite: Above VWAP (+2), Rising slope (+1), Buying flow (+1), Near VWAP (+1)</div>
               </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            {runScreenerMutation.isPending ? (
-              <div className="h-64 flex items-center justify-center">
-                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-              </div>
-            ) : runScreenerMutation.data?.results && runScreenerMutation.data.results.length > 0 ? (
-              <div className="rounded-md border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Symbol</TableHead>
-                      <TableHead>Price</TableHead>
-                      <TableHead>Change</TableHead>
-                      <TableHead>RSI (14)</TableHead>
-                      <TableHead>Vol Ratio</TableHead>
-                      <TableHead>Signal</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {runScreenerMutation.data.results.map((stock) => (
-                      <TableRow key={stock.id}>
-                        <TableCell>
-                          <Link href={`/stocks/${stock.symbol}`} className="font-medium hover:underline hover:text-primary">
-                            {stock.symbol}
-                          </Link>
-                        </TableCell>
-                        <TableCell className="font-mono">₹{stock.currentPrice.toFixed(2)}</TableCell>
-                        <TableCell>
-                          <PriceChange change={stock.change} changePct={stock.changePct} />
-                        </TableCell>
-                        <TableCell>
-                          <RsiBadge value={stock.indicators.rsi14} />
-                        </TableCell>
-                        <TableCell className="font-mono">
-                          {stock.indicators.volumeRatio ? `${stock.indicators.volumeRatio.toFixed(1)}x` : '-'}
-                        </TableCell>
-                        <TableCell>
-                          {stock.signalType ? (
-                            <span className={stock.signalType === "BULLISH" ? "text-green-500 text-xs font-bold" : "text-red-500 text-xs font-bold"}>
-                              {stock.signalType}
-                            </span>
-                          ) : "-"}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            ) : (
-              <div className="h-64 flex flex-col items-center justify-center text-muted-foreground bg-muted/20 rounded-md border border-dashed">
-                {runScreenerMutation.data ? "No stocks match the current criteria." : "Define criteria and click Run to see opportunities."}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      </div>
+            </Card>
+          </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
