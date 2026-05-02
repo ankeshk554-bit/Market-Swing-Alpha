@@ -34,6 +34,7 @@ A world-class Indian market (NSE/BSE) swing trading opportunity screener. Built 
 - **Direct Order Placement**: BUY/SELL buttons on every stock detail page open an order dialog — live price, margin check, CNC/MIS/NRML product, LMT/MKT/SL order types; requires Shoonya connection
 - **Trade Journal**: Full CRUD journal at `/journal` — log entries manually or auto-created on order placement, close trades with exit price, auto P&L calc (realized + %), win rate, avg gain/loss stats, All/Open/Closed tabs
 - **Universal Search**: Sidebar search bar with debounce — searches local stock universe instantly, also queries Shoonya's broker-side SearchScrip when connected for any listed NSE script
+- **Live Positions Dashboard**: `/positions` — real-time open positions table with 10s auto-refresh countdown, MTM P&L per position (live quote enriched), realised P&L, invested value, P&L bar chart, and one-click square-off (market order) confirmation flow
 
 ## Signal Detection Setups
 
