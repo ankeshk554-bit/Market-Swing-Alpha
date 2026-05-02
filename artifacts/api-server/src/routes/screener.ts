@@ -23,6 +23,13 @@ interface VWAPScanEntry {
   avwapPeriodLowDist: number | null;
   isPullback: boolean;
   score: number;
+  // Multi-timeframe VWAP alignment
+  weeklyVwap: number | null;
+  monthlyVwap: number | null;
+  aboveWeeklyVwap: boolean | null;
+  aboveMonthlyVwap: boolean | null;
+  mtfAlignment: "FULL" | "PARTIAL" | "NONE";
+  mtfScore: number; // 0-3: how many timeframes (daily/weekly/monthly) price is above VWAP
 }
 
 let vwapCache: { data: VWAPScanEntry[]; expiresAt: number } | null = null;
@@ -41,6 +48,28 @@ async function withConcurrency<T>(tasks: (() => Promise<T>)[], limit: number): P
   return results;
 }
 
+// ─── MTF anchor helpers ───────────────────────────────────────────────────────
+
+function getWeeklyAnchorIndex(bars: { date: string }[]): number {
+  const now = new Date();
+  const dow = now.getDay(); // 0=Sun
+  const daysSinceMonday = dow === 0 ? 6 : dow - 1;
+  const weekStart = new Date(now);
+  weekStart.setDate(now.getDate() - daysSinceMonday);
+  weekStart.setHours(0, 0, 0, 0);
+  const idx = bars.findIndex(b => new Date(b.date) >= weekStart);
+  return idx >= 0 ? idx : bars.length - 1;
+}
+
+function getMonthlyAnchorIndex(bars: { date: string }[]): number {
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const idx = bars.findIndex(b => new Date(b.date) >= monthStart);
+  return idx >= 0 ? idx : bars.length - 1;
+}
+
+// ─── Main scan ────────────────────────────────────────────────────────────────
+
 async function runVWAPScan(): Promise<VWAPScanEntry[]> {
   if (vwapCache && Date.now() < vwapCache.expiresAt) return vwapCache.data;
 
@@ -56,6 +85,16 @@ async function runVWAPScan(): Promise<VWAPScanEntry[]> {
       if (bars[i].low < bars[periodLowIdx].low) periodLowIdx = i;
     }
     const avwapPL = computeAVWAP(bars, periodLowIdx);
+
+    // ── Multi-timeframe anchored VWAPs ────────────────────────────────────────
+    const weeklyAnchorIdx  = getWeeklyAnchorIndex(bars);
+    const monthlyAnchorIdx = getMonthlyAnchorIndex(bars);
+
+    const avwapWeekly  = computeAVWAP(bars, weeklyAnchorIdx);
+    const avwapMonthly = computeAVWAP(bars, monthlyAnchorIdx);
+
+    const weeklyVwap  = avwapWeekly[bars.length - 1]  as number | null;
+    const monthlyVwap = avwapMonthly[bars.length - 1] as number | null;
 
     const lastVwap = vwapSeries[vwapSeries.length - 1];
     const lastPrice = bars[bars.length - 1].close;
@@ -73,6 +112,19 @@ async function runVWAPScan(): Promise<VWAPScanEntry[]> {
     const avwapPlCurrent = avwapPL[bars.length - 1] as number | null;
     const avwapPlDist = avwapPlCurrent != null ? (lastPrice - avwapPlCurrent) / avwapPlCurrent * 100 : null;
 
+    // MTF alignment
+    const aboveDaily   = lastPrice > lastVwap.vwap;
+    const aboveWeekly  = weeklyVwap  != null ? lastPrice > weeklyVwap  : null;
+    const aboveMonthly = monthlyVwap != null ? lastPrice > monthlyVwap : null;
+
+    const mtfScore =
+      (aboveDaily   ? 1 : 0) +
+      (aboveWeekly  === true ? 1 : 0) +
+      (aboveMonthly === true ? 1 : 0);
+
+    const mtfAlignment: "FULL" | "PARTIAL" | "NONE" =
+      mtfScore === 3 ? "FULL" : mtfScore >= 1 ? "PARTIAL" : "NONE";
+
     // VWAP Pullback: price pulled back into 0–2.5% above VWAP after being higher,
     // with rising/flat slope and buying pressure — classic support retest entry
     const isPullback =
@@ -82,11 +134,12 @@ async function runVWAPScan(): Promise<VWAPScanEntry[]> {
 
     // Composite score: higher = better VWAP setup for long trades
     const score =
-      (lastPrice > lastVwap.vwap ? 2 : -2) +
+      (aboveDaily ? 2 : -2) +
       (slope === "rising" ? 1 : slope === "falling" ? -1 : 0) +
       (orderFlowBias === "BUYING" ? 1 : orderFlowBias === "SELLING" ? -1 : 0) +
       (Math.abs(distancePct) < 1.5 ? 1 : 0) + // near VWAP = pullback opportunity
-      (isPullback ? 1 : 0);                     // extra point for pullback setup
+      (isPullback ? 1 : 0) +                    // extra point for pullback setup
+      (mtfAlignment === "FULL" ? 1 : 0);        // bonus for full multi-TF alignment
 
     return {
       symbol: info.symbol, name: info.name, sector: info.sector, exchange: info.exchange,
@@ -95,7 +148,7 @@ async function runVWAPScan(): Promise<VWAPScanEntry[]> {
       vwapUpper1: parseFloat(lastVwap.upper1.toFixed(2)),
       vwapLower1: parseFloat(lastVwap.lower1.toFixed(2)),
       distancePct: parseFloat(distancePct.toFixed(2)),
-      aboveVwap: lastPrice > lastVwap.vwap,
+      aboveVwap: aboveDaily,
       slope,
       orderFlowBias,
       buyPressurePct: parseFloat(buyPct.toFixed(1)),
@@ -104,6 +157,12 @@ async function runVWAPScan(): Promise<VWAPScanEntry[]> {
       avwapPeriodLowDist: avwapPlDist != null ? parseFloat(avwapPlDist.toFixed(2)) : null,
       isPullback,
       score,
+      weeklyVwap:  weeklyVwap  != null ? parseFloat(weeklyVwap.toFixed(2))  : null,
+      monthlyVwap: monthlyVwap != null ? parseFloat(monthlyVwap.toFixed(2)) : null,
+      aboveWeeklyVwap:  aboveWeekly,
+      aboveMonthlyVwap: aboveMonthly,
+      mtfAlignment,
+      mtfScore,
     };
   });
 

@@ -38,6 +38,13 @@ interface VWAPEntry {
   avwapPeriodLow: number | null;
   avwapPeriodLowDist: number | null;
   score: number;
+  // Multi-timeframe VWAP alignment
+  weeklyVwap: number | null;
+  monthlyVwap: number | null;
+  aboveWeeklyVwap: boolean | null;
+  aboveMonthlyVwap: boolean | null;
+  mtfAlignment: "FULL" | "PARTIAL" | "NONE";
+  mtfScore: number;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -66,15 +73,47 @@ function VwapSignalBadge({ signal }: { signal: string }) {
 }
 
 function ScoreBar({ score }: { score: number }) {
-  // score range roughly -4 to +4
-  const pct = Math.max(0, Math.min(100, ((score + 4) / 8) * 100));
-  const color = score >= 2 ? "bg-emerald-500" : score >= 0 ? "bg-blue-500" : score >= -2 ? "bg-amber-500" : "bg-rose-500";
+  // score range roughly -4 to +5 (with MTF bonus)
+  const pct = Math.max(0, Math.min(100, ((score + 4) / 9) * 100));
+  const color = score >= 3 ? "bg-emerald-400" : score >= 1 ? "bg-emerald-600" : score >= -1 ? "bg-blue-500" : score >= -3 ? "bg-amber-500" : "bg-rose-500";
   return (
     <div className="flex items-center gap-1.5">
       <div className="w-16 h-1.5 bg-muted rounded-full overflow-hidden">
         <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
       </div>
       <span className="text-[10px] font-mono text-muted-foreground">{score > 0 ? "+" : ""}{score}</span>
+    </div>
+  );
+}
+
+function MTFDots({ entry }: { entry: VWAPEntry }) {
+  const frames = [
+    { label: "D", above: entry.aboveVwap,        title: `Daily VWAP ₹${entry.vwap}` },
+    { label: "W", above: entry.aboveWeeklyVwap,  title: entry.weeklyVwap  ? `Weekly VWAP ₹${entry.weeklyVwap}`  : "Weekly VWAP unavailable" },
+    { label: "M", above: entry.aboveMonthlyVwap, title: entry.monthlyVwap ? `Monthly VWAP ₹${entry.monthlyVwap}` : "Monthly VWAP unavailable" },
+  ];
+  const alignColor = entry.mtfAlignment === "FULL" ? "text-emerald-300 border-emerald-500/40 bg-emerald-950/40"
+    : entry.mtfAlignment === "PARTIAL" ? "text-amber-400 border-amber-500/30 bg-amber-950/30"
+    : "text-rose-400 border-rose-500/30 bg-rose-950/20";
+
+  return (
+    <div className="flex items-center gap-0.5" title={`MTF Alignment: ${entry.mtfAlignment} (${entry.mtfScore}/3)`}>
+      {frames.map(({ label, above, title }) => (
+        <span
+          key={label}
+          title={title}
+          className={`inline-flex items-center justify-center text-[9px] font-bold w-5 h-5 rounded border ${
+            above === true  ? "bg-emerald-950/60 text-emerald-400 border-emerald-500/40"
+            : above === false ? "bg-rose-950/50 text-rose-400 border-rose-500/30"
+            : "bg-muted/50 text-muted-foreground border-border"
+          }`}
+        >
+          {label}
+        </span>
+      ))}
+      <span className={`ml-1 text-[9px] font-bold px-1 py-0.5 rounded border ${alignColor}`}>
+        {entry.mtfScore}/3
+      </span>
     </div>
   );
 }
@@ -127,6 +166,7 @@ export default function Screener() {
   const [sectorFilter, setSectorFilter] = useState("ALL");
   const [signalFilter, setSignalFilter] = useState("ALL");
   const [showPullbackOnly, setShowPullbackOnly] = useState(false);
+  const [showMTFOnly, setShowMTFOnly] = useState(false);
 
   const sectors = useMemo(() => {
     const s = new Set((vwapScan?.results ?? []).map(r => r.sector));
@@ -138,11 +178,17 @@ export default function Screener() {
     [vwapScan]
   );
 
+  const mtfFullCount = useMemo(
+    () => (vwapScan?.results ?? []).filter(r => (r as any).mtfAlignment === "FULL").length,
+    [vwapScan]
+  );
+
   const sortedVwap = useMemo(() => {
     let data = vwapScan?.results ?? [];
     if (sectorFilter !== "ALL") data = data.filter(r => r.sector === sectorFilter);
     if (signalFilter !== "ALL") data = data.filter(r => r.vwapSignal === signalFilter);
     if (showPullbackOnly) data = data.filter(r => (r as any).isPullback);
+    if (showMTFOnly) data = data.filter(r => r.mtfAlignment === "FULL");
     return [...data].sort((a, b) => {
       const av = a[sortKey as keyof VWAPEntry] as number | string;
       const bv = b[sortKey as keyof VWAPEntry] as number | string;
@@ -443,6 +489,7 @@ export default function Screener() {
                     { label: "VWAP Bearish", value: bearish, sub: `price below −1σ band`, color: "text-rose-400" },
                     { label: "Buying Flow", value: `${buying}/${total}`, sub: `net buying pressure`, color: "text-blue-400" },
                     { label: "Pullback Alerts", value: vwapScan.results.filter(r => (r as any).isPullback).length, sub: `0–2.5% above VWAP support`, color: "text-amber-400" },
+                    { label: "MTF Aligned", value: vwapScan.results.filter(r => (r as any).mtfAlignment === "FULL").length, sub: `above Daily+Weekly+Monthly VWAP`, color: "text-emerald-300" },
                   ].map(card => (
                     <Card key={card.label} className="py-3 px-4">
                       <div className="text-xs text-muted-foreground">{card.label}</div>
@@ -478,6 +525,21 @@ export default function Screener() {
                       {pullbackCount > 0 && (
                         <span className={`rounded-full text-[9px] px-1.5 py-0.5 font-bold ${showPullbackOnly ? "bg-amber-500/30" : "bg-muted"}`}>
                           {pullbackCount}
+                        </span>
+                      )}
+                    </Button>
+                    <Button
+                      variant={showMTFOnly ? "default" : "outline"}
+                      size="sm"
+                      className={`h-7 px-2.5 text-xs gap-1.5 ${showMTFOnly ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/50 hover:bg-emerald-500/30" : ""}`}
+                      onClick={() => setShowMTFOnly(p => !p)}
+                      title="Show only stocks where price is above Daily, Weekly & Monthly VWAP simultaneously"
+                    >
+                      <Activity className="h-3 w-3" />
+                      MTF Aligned
+                      {mtfFullCount > 0 && (
+                        <span className={`rounded-full text-[9px] px-1.5 py-0.5 font-bold ${showMTFOnly ? "bg-emerald-500/30" : "bg-muted"}`}>
+                          {mtfFullCount}
                         </span>
                       )}
                     </Button>
@@ -529,6 +591,7 @@ export default function Screener() {
                           <TableHead>Flow</TableHead>
                           <TableHead>Signal</TableHead>
                           <SortHeader k="score" label="Score" />
+                          <TableHead className="text-[10px]">MTF Align</TableHead>
                           <TableHead></TableHead>
                         </TableRow>
                       </TableHeader>
@@ -536,7 +599,7 @@ export default function Screener() {
                         {sortedVwap.map(entry => (
                           <TableRow
                             key={entry.symbol}
-                            className={`hover:bg-muted/30 cursor-pointer ${(entry as any).isPullback ? "border-l-2 border-l-amber-500/60" : ""} ${chartSymbol === entry.symbol ? "bg-primary/5 border-l-2 border-l-primary" : ""}`}
+                            className={`hover:bg-muted/30 cursor-pointer ${(entry as any).isPullback ? "border-l-2 border-l-amber-500/60" : ""} ${entry.mtfAlignment === "FULL" ? "border-r-2 border-r-emerald-500/40" : ""} ${chartSymbol === entry.symbol ? "bg-primary/5 border-l-2 border-l-primary" : ""}`}
                             onClick={() => openChart(entry.symbol, entry.name, entry.currentPrice)}
                           >
                             <TableCell>
@@ -581,6 +644,9 @@ export default function Screener() {
                             <TableCell><VwapSignalBadge signal={entry.vwapSignal} /></TableCell>
                             <TableCell><ScoreBar score={entry.score} /></TableCell>
                             <TableCell onClick={e => e.stopPropagation()}>
+                              <MTFDots entry={entry} />
+                            </TableCell>
+                            <TableCell onClick={e => e.stopPropagation()}>
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -610,6 +676,10 @@ export default function Screener() {
                 <div><span className="font-semibold text-foreground">Score</span> — composite: Above VWAP (+2), Rising slope (+1), Buying flow (+1), Near VWAP (+1), Pullback (+1)</div>
                 <div><span className="font-semibold text-amber-400">PULLBACK</span> — price 0–2.5% above VWAP with buying flow · classic support-retest long entry</div>
                 <div><span className="font-semibold text-primary">Chart</span> — click any row or the Chart button to open the live chart panel (candlestick + EMA20/50/200 + VWAP + RSI + MACD)</div>
+                <div>
+                  <span className="font-semibold text-foreground">MTF Align</span> — three dots show whether price is above its <span className="text-foreground font-medium">D</span>aily / <span className="text-foreground font-medium">W</span>eekly / <span className="text-foreground font-medium">M</span>onthly anchored VWAP.{" "}
+                  <span className="text-emerald-400">3/3 = FULL bull alignment</span> — the strongest confluence filter; use with Pullback Alerts for highest-quality entries. Score gets a +1 bonus for FULL alignment.
+                </div>
               </div>
             </Card>
           </div>
