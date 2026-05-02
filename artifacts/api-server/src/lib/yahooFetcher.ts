@@ -1,6 +1,8 @@
-import yahooFinance from "yahoo-finance2";
+import YahooFinance from "yahoo-finance2";
 import type { OHLCVBar } from "./indicators.js";
 import { logger } from "./logger.js";
+
+const yahooFinance = new YahooFinance();
 
 export interface YahooQuote {
   symbol: string;
