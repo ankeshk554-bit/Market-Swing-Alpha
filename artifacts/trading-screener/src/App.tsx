@@ -22,6 +22,7 @@ import Positions from "@/pages/positions";
 import Orders from "@/pages/orders";
 import Settings from "@/pages/settings";
 import AutoTrade from "@/pages/autotrade";
+import HeatMap from "@/pages/heatmap";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -52,6 +53,7 @@ function Router() {
         <Route path="/orders" component={Orders} />
         <Route path="/settings" component={Settings} />
         <Route path="/autotrade" component={AutoTrade} />
+        <Route path="/heatmap" component={HeatMap} />
         <Route component={NotFound} />
       </Switch>
     </Layout>

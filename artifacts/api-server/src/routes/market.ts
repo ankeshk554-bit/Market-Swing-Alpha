@@ -242,6 +242,46 @@ router.get("/market/regime", async (_req, res) => {
   }
 });
 
+// ─── Stock Heatmap ────────────────────────────────────────────────────────────
+
+const MARKET_CAP_CR: Record<string, number> = {
+  RELIANCE: 1800000, TCS: 1400000, HDFCBANK: 1200000, BHARTIARTL: 900000,
+  ICICIBANK: 850000, SBIN: 700000, INFY: 650000, BAJFINANCE: 600000,
+  HINDUNILVR: 550000, LT: 500000, LICI: 500000, KOTAKBANK: 480000,
+  ITC: 450000, HCLTECH: 430000, MARUTI: 390000, AXISBANK: 380000,
+  SUNPHARMA: 380000, TATAMOTORS: 370000, ULTRACEMCO: 350000, NTPC: 320000,
+  BAJAJFINSV: 300000, ONGC: 300000, ADANIPORTS: 280000, ASIANPAINT: 280000,
+  WIPRO: 280000, TITAN: 250000, POWERGRID: 270000, COALINDIA: 250000,
+  HAL: 200000, ZOMATO: 200000, DIVISLAB: 200000, NESTLEIND: 230000,
+  TATASTEEL: 180000, DRREDDY: 190000, CIPLA: 180000, HINDALCO: 170000,
+  INDUSINDBK: 150000, ADANIGREEN: 150000, GRASIM: 150000, JSWSTEEL: 160000,
+  HDFCLIFE: 140000, LTIM: 140000, TECHM: 140000, BRITANNIA: 130000,
+  BPCL: 130000, CHOLAFIN: 120000, TVSMOTOR: 120000, PIDILITIND: 120000,
+  EICHER: 120000, BEL: 100000, PERSISTENT: 90000, CANBK: 90000,
+  MPHASIS: 80000, MUTHOOTFIN: 80000, IRCTC: 80000, BANDHANBNK: 70000,
+  SBICARD: 70000, IDEA: 60000, NYKAA: 40000, PAYTM: 50000,
+  TATACHEM: 50000, TATACOMM: 50000, TATAELXSI: 40000, IRB: 30000,
+  "BAJAJ-AUTO": 250000, KOTAKBANK2: 480000,
+};
+const DEFAULT_MCAP = 50000;
+
+router.get("/market/heatmap", async (_req, res) => {
+  const stocks = await db.select().from(stocksTable);
+  const data = stocks
+    .filter(s => s.currentPrice != null)
+    .map(s => ({
+      symbol:    s.symbol,
+      name:      s.name,
+      sector:    s.sector,
+      price:     s.currentPrice,
+      change:    s.change ?? 0,
+      changePct: s.changePct ?? 0,
+      marketCap: MARKET_CAP_CR[s.symbol] ?? DEFAULT_MCAP,
+    }))
+    .sort((a, b) => b.marketCap - a.marketCap);
+  res.json({ stocks: data, asOf: new Date().toISOString() });
+});
+
 // ─── Sector Rotation Cache ────────────────────────────────────────────────────
 
 interface SectorEntry {
