@@ -689,7 +689,22 @@ export default function Screener() {
                                   : "—"}
                               </TableCell>
                               <TableCell onClick={e => e.stopPropagation()}>
-                                <WatchButton symbol={stock.symbol} />
+                                <div className="flex items-center gap-1 justify-end">
+                                  <WatchButton symbol={stock.symbol} />
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-[10px] gap-1 text-muted-foreground hover:text-primary"
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      openChart(stock.symbol, stock.name, stock.currentPrice);
+                                    }}
+                                    title="Open chart and set alert"
+                                  >
+                                    <Bell className="h-3 w-3" />
+                                    Alert
+                                  </Button>
+                                </div>
                               </TableCell>
                             </TableRow>
                           );
@@ -711,7 +726,7 @@ export default function Screener() {
         {/* ── VWAP Scan Tab ─────────────────────────────────────────────── */}
         <TabsContent value="vwap-scan" className="mt-4">
           <TooltipProvider>
-          <div className="space-y-4">
+            <div className="space-y-4">
             {/* Summary stats */}
             {vwapScan && (() => {
               const bullish = vwapScan.results.filter(r => r.vwapSignal === "BULLISH").length;
