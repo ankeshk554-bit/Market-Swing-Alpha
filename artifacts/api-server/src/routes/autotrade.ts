@@ -1071,6 +1071,130 @@ router.post("/autotrade/backtest/compare", async (req, res) => {
   });
 });
 
+// POST /api/autotrade/backtest/optimize — grid-search SL/TP/Holding, rank by OOS Calmar
+const OptimizeBodySchema = z.object({
+  symbol:           z.string().min(1),
+  ruleId:           z.number().int().optional(),
+  lookbackDays:     z.number().int().min(30).max(365).default(180),
+  wfSplit:          z.number().min(0.4).max(0.8).default(0.6),
+  optimizeBy:       z.enum(["oosCalmar","oosPnl","oosWinRate","calmar","pnl","robustness"]).default("oosCalmar"),
+  topN:             z.number().int().min(5).max(50).default(25),
+  minVwapScore:     z.number().optional(),
+  requireAboveVwap: z.boolean().optional(),
+  requireMtfFull:   z.boolean().optional(),
+  requirePullback:  z.boolean().optional(),
+  requireBuyFlow:   z.boolean().optional(),
+});
+
+router.post("/autotrade/backtest/optimize", async (req, res) => {
+  const parsed = OptimizeBodySchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "Validation failed", details: parsed.error.issues }); return; }
+
+  let { symbol, ruleId, lookbackDays, wfSplit, optimizeBy, topN,
+        minVwapScore, requireAboveVwap, requireMtfFull, requirePullback, requireBuyFlow } = parsed.data;
+
+  if (ruleId) {
+    const [rule] = await db.select().from(autoTradeRulesTable).where(eq(autoTradeRulesTable.id, ruleId));
+    if (rule) {
+      const c = rule.conditions as Record<string, any>;
+      if (minVwapScore     === undefined) minVwapScore     = c.minVwapScore;
+      if (requireAboveVwap === undefined) requireAboveVwap = c.requireAboveVwap;
+      if (requireMtfFull   === undefined) requireMtfFull   = c.requireMtfFull;
+      if (requirePullback  === undefined) requirePullback  = c.requirePullback;
+      if (requireBuyFlow   === undefined) requireBuyFlow   = c.requireBuyFlow;
+    }
+  }
+
+  const bars = await fetchAndIndex(symbol);
+  if (!bars) {
+    res.status(422).json({ error: `Insufficient price history for ${symbol}. Check the symbol is correct.` });
+    return;
+  }
+
+  // Pre-compute WF cutoff date
+  const lbDate = new Date();
+  lbDate.setDate(lbDate.getDate() - lookbackDays);
+  const cutoffMs  = lbDate.getTime() + (Date.now() - lbDate.getTime()) * wfSplit;
+  const cutoffStr = new Date(cutoffMs).toISOString().split("T")[0];
+
+  const SL_GRID   = [null, 1.5, 2, 3, 5, 8]   as (number | null)[];
+  const TP_GRID   = [null, 3,   5, 8, 12, 20]  as (number | null)[];
+  const HOLD_GRID = [5, 10, 15] as number[];
+  const totalCombinations = SL_GRID.length * TP_GRID.length * HOLD_GRID.length;
+
+  const candidates: Record<string, unknown>[] = [];
+
+  for (const slPct of SL_GRID) {
+    for (const tpPct of TP_GRID) {
+      for (const maxHoldingDays of HOLD_GRID) {
+        const stats = simulateBacktest(bars.allBars, bars.indArr, {
+          symbol, lookbackDays, maxHoldingDays,
+          stopLossPct: slPct, takeProfitPct: tpPct,
+          minVwapScore, requireAboveVwap, requireMtfFull, requirePullback, requireBuyFlow,
+        });
+
+        if (stats.totalTrades === 0) continue;
+
+        let oosWinRate: number | null      = null;
+        let oosPnlPct:  number | null      = null;
+        let oosCalmarRatio: number | null  = null;
+        let robustnessScore: number | null = null;
+        let verdict: string | null         = null;
+
+        if (stats.trades.length >= 4) {
+          const isTrades  = stats.trades.filter(t => t.entryDate <= cutoffStr);
+          const oosTrades = stats.trades.filter(t => t.entryDate >  cutoffStr);
+          const isStats   = computeTradeStats(isTrades);
+          const oosStats  = computeTradeStats(oosTrades);
+
+          oosWinRate     = oosStats.winRate;
+          oosPnlPct      = oosStats.totalPnlPct;
+          oosCalmarRatio = oosStats.calmarRatio;
+
+          let rob = 50;
+          if (isStats.totalTrades > 0) {
+            const wrDeg       = isStats.winRate > 0 ? (isStats.winRate - oosStats.winRate) / isStats.winRate : 0;
+            const pnlSameSign = isStats.totalPnlPct > 0 && oosStats.totalPnlPct > 0;
+            const pnlDeg      = Math.abs(isStats.totalPnlPct) > 0
+              ? Math.abs((isStats.totalPnlPct - oosStats.totalPnlPct) / isStats.totalPnlPct) : 1;
+            rob = Math.round(Math.max(0, Math.min(100,
+              50
+              + (pnlSameSign              ?  25 : -15)
+              + (oosStats.totalPnlPct > 0 ?  10 : -10)
+              + Math.max(-25, -wrDeg * 50)
+              + Math.max(-20, -pnlDeg * 20)
+              + (oosStats.calmarRatio > 1 ?  10 :   0)
+              + (oosStats.totalTrades < 2 ? -15 :   0)
+            )));
+          }
+          robustnessScore = rob;
+          verdict = rob >= 70 ? "Edge likely real" : rob >= 50 ? "Partially robust" : rob >= 30 ? "Possible curve-fit" : "Likely overfit";
+        }
+
+        const score =
+          optimizeBy === "oosCalmar"  ? (oosCalmarRatio  ?? -999) :
+          optimizeBy === "oosPnl"     ? (oosPnlPct       ?? -999) :
+          optimizeBy === "oosWinRate" ? (oosWinRate       ?? -999) :
+          optimizeBy === "calmar"     ? stats.calmarRatio           :
+          optimizeBy === "pnl"        ? stats.totalPnlPct           :
+          optimizeBy === "robustness" ? (robustnessScore  ?? -999)  :
+          (oosCalmarRatio ?? -999);
+
+        candidates.push({
+          slPct, tpPct, holdingDays: maxHoldingDays,
+          totalTrades: stats.totalTrades, winRate: stats.winRate,
+          totalPnlPct: stats.totalPnlPct, calmarRatio: stats.calmarRatio,
+          profitFactor: stats.profitFactor, maxDrawdownPct: stats.maxDrawdownPct,
+          oosWinRate, oosPnlPct, oosCalmarRatio, robustnessScore, verdict, score,
+        });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => (b.score as number) - (a.score as number));
+  res.json({ symbol, lookbackDays, wfSplit, optimizeBy, totalCombinations, candidates: candidates.slice(0, topN) });
+});
+
 // GET /api/autotrade/quote?symbol=RELIANCE — latest close price for position sizing
 router.get("/autotrade/quote", async (req, res) => {
   const parsed = z.string().min(1).safeParse(req.query.symbol);

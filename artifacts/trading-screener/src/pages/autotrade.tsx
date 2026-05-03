@@ -903,6 +903,31 @@ interface BacktestTrade {
   pnlPct: number;
   exitReason: "Stop Loss" | "Take Profit" | "Time Exit";
 }
+interface OptimizeCandidate {
+  slPct: number | null;
+  tpPct: number | null;
+  holdingDays: number;
+  totalTrades: number;
+  winRate: number;
+  totalPnlPct: number;
+  calmarRatio: number;
+  profitFactor: number;
+  maxDrawdownPct: number;
+  oosWinRate: number | null;
+  oosPnlPct: number | null;
+  oosCalmarRatio: number | null;
+  robustnessScore: number | null;
+  verdict: string | null;
+  score: number;
+}
+interface OptimizeResult {
+  symbol: string;
+  lookbackDays: number;
+  optimizeBy: string;
+  totalCombinations: number;
+  candidates: OptimizeCandidate[];
+}
+
 interface WFStats {
   totalTrades: number; wins: number; losses: number; winRate: number;
   totalPnlPct: number; avgPnlPct: number; maxWinPct: number; maxLossPct: number;
@@ -1021,7 +1046,7 @@ function BacktestSharedConfig({
 }
 
 function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
-  const [mode, setMode] = useState<"single" | "compare">("single");
+  const [mode, setMode] = useState<"single" | "compare" | "optimize">("single");
 
   // Single mode state
   const [ruleId, setRuleId]             = useState<string>("none");
@@ -1033,6 +1058,12 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
   const [showTrades, setShowTrades]     = useState(false);
   const [result, setResult]             = useState<BacktestResult | null>(null);
   const [walkFwd, setWalkFwd]           = useState(false);
+
+  // Optimize mode state
+  const [optSymbol,  setOptSymbol]  = useState("");
+  const [optLookback,setOptLookback]= useState("180");
+  const [optBy,      setOptBy]      = useState("oosCalmar");
+  const [optResult,  setOptResult]  = useState<OptimizeResult | null>(null);
 
   // Compare mode state
   const [selectedRuleIds, setSelectedRuleIds] = useState<Set<number>>(new Set());
@@ -1096,6 +1127,27 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
     onError: err => toast.error(err.message),
   });
 
+  // Optimize mode mutation
+  const optMutation = useMutation<OptimizeResult, Error, void>({
+    mutationFn: async () => {
+      const sym = optSymbol.trim().toUpperCase() || symToUse;
+      if (!sym) throw new Error("Enter a symbol to sweep");
+      const body: Record<string, unknown> = {
+        symbol: sym,
+        lookbackDays: parseInt(optLookback),
+        optimizeBy: optBy,
+      };
+      if (ruleId && ruleId !== "none") body.ruleId = parseInt(ruleId);
+      const r = await fetch(`${BASE}/api/autotrade/backtest/optimize`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error((j as any).error ?? "Sweep failed"); }
+      return r.json();
+    },
+    onSuccess: data => setOptResult(data),
+    onError: err => toast.error(err.message),
+  });
+
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -1118,12 +1170,20 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
             >
               Compare Rules
             </button>
+            <button
+              className={`px-3 py-1.5 border-l border-border transition-colors ${mode === "optimize" ? "bg-violet-900/50 text-violet-200" : "text-muted-foreground hover:bg-muted/30"}`}
+              onClick={() => setMode("optimize")}
+            >
+              Optimize
+            </button>
           </div>
         </div>
         <CardDescription className="text-[11px]">
           {mode === "single"
             ? "Replay rule conditions on 1 year of daily bars to see how often they would have triggered and what the simulated P&L would be."
-            : "Run multiple saved rules on the same symbol and period — see which conditions perform best in a ranked table."}
+            : mode === "compare"
+            ? "Run multiple saved rules on the same symbol and period — see which conditions perform best in a ranked table."
+            : "Grid-search 108 Stop Loss / Take Profit / Holding-period combinations. Ranked by out-of-sample Calmar — finds the most robust parameters, not the most curve-fit ones."}
         </CardDescription>
       </CardHeader>
 
@@ -1988,6 +2048,174 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
               </>
             )}
           </>
+        )}
+
+        {/* ── OPTIMIZE MODE ── */}
+        {mode === "optimize" && (
+          <div className="space-y-4">
+            {/* Config row */}
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Symbol</Label>
+                <Input
+                  placeholder={symToUse || "RELIANCE"}
+                  value={optSymbol}
+                  onChange={e => setOptSymbol(e.target.value.toUpperCase())}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Lookback</Label>
+                <Select value={optLookback} onValueChange={setOptLookback}>
+                  <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {["90","120","180","270","365"].map(v => (
+                      <SelectItem key={v} value={v}>{v} days</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Optimise by</Label>
+                <Select value={optBy} onValueChange={setOptBy}>
+                  <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="oosCalmar">OOS Calmar (recommended)</SelectItem>
+                    <SelectItem value="oosPnl">OOS P&L %</SelectItem>
+                    <SelectItem value="oosWinRate">OOS Win Rate</SelectItem>
+                    <SelectItem value="robustness">Robustness Score</SelectItem>
+                    <SelectItem value="calmar">Overall Calmar</SelectItem>
+                    <SelectItem value="pnl">Overall P&L %</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {/* Grid legend */}
+            <div className="rounded-md bg-muted/10 border border-border/40 px-3 py-2 text-[10px] text-muted-foreground flex flex-wrap gap-x-4 gap-y-1">
+              <span><span className="text-foreground font-medium">SL grid:</span> none · 1.5% · 2% · 3% · 5% · 8%</span>
+              <span><span className="text-foreground font-medium">TP grid:</span> none · 3% · 5% · 8% · 12% · 20%</span>
+              <span><span className="text-foreground font-medium">Hold grid:</span> 5d · 10d · 15d</span>
+              <span className="text-violet-400/70">= 108 combinations</span>
+            </div>
+
+            <Button
+              className="w-full h-8 text-xs bg-violet-700 hover:bg-violet-600"
+              onClick={() => optMutation.mutate()}
+              disabled={optMutation.isPending}
+            >
+              {optMutation.isPending
+                ? <><RefreshCw className="h-3 w-3 mr-1.5 animate-spin" /> Sweeping 108 combinations…</>
+                : <><FlaskConical className="h-3 w-3 mr-1.5" /> Run Parameter Sweep on {optSymbol.trim().toUpperCase() || symToUse || "…"}</>
+              }
+            </Button>
+
+            {optResult && (
+              <div className="space-y-2">
+                {/* Summary header */}
+                <div className="flex items-center gap-2 text-[10px] text-muted-foreground flex-wrap">
+                  <span className="font-mono font-semibold text-foreground">{optResult.symbol}</span>
+                  <span>·</span><span>{optResult.lookbackDays}d lookback</span>
+                  <span>·</span><span>{optResult.totalCombinations} combos tested</span>
+                  <span>·</span><span>{optResult.candidates.length} shown</span>
+                  <span>·</span><span className="text-violet-300">sorted by: {optResult.optimizeBy}</span>
+                </div>
+
+                {/* Results table */}
+                <div className="rounded-lg border overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[9px] border-collapse">
+                      <thead>
+                        <tr className="bg-muted/30 text-muted-foreground">
+                          <th className="px-2 py-1.5 text-left font-medium whitespace-nowrap">#</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap">SL%</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap">TP%</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap">Hold</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap">Trades</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap">Win%</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap">P&L%</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap text-violet-300">Calmar</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap text-cyan-300">OOS Win%</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap text-cyan-300">OOS P&L%</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap text-cyan-300">OOS Cal</th>
+                          <th className="px-2 py-1.5 text-right font-medium whitespace-nowrap">Rob.</th>
+                          <th className="px-2 py-1.5 text-center font-medium whitespace-nowrap">Apply</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/40">
+                        {optResult.candidates.map((c, i) => {
+                          const isChamp = i === 0;
+                          const robColor = c.robustnessScore == null ? "text-muted-foreground"
+                            : c.robustnessScore >= 70 ? "text-emerald-400"
+                            : c.robustnessScore >= 50 ? "text-amber-400"
+                            : c.robustnessScore >= 30 ? "text-orange-400"
+                            : "text-rose-400";
+                          const pnlColor = (v: number | null) =>
+                            v == null ? "text-muted-foreground/40" : v >= 0 ? "text-emerald-400" : "text-rose-400";
+
+                          return (
+                            <tr
+                              key={i}
+                              className={`hover:bg-muted/10 transition-colors ${isChamp ? "bg-emerald-950/20 border-l-2 border-l-emerald-500" : ""}`}
+                            >
+                              <td className="px-2 py-1.5 text-left whitespace-nowrap">
+                                {isChamp ? <span className="text-[10px]">🥇</span> : <span className="text-muted-foreground/60">{i + 1}</span>}
+                              </td>
+                              <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap text-rose-300">{c.slPct != null ? `${c.slPct}%` : "—"}</td>
+                              <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap text-emerald-300">{c.tpPct != null ? `${c.tpPct}%` : "—"}</td>
+                              <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">{c.holdingDays}d</td>
+                              <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap text-muted-foreground">{c.totalTrades}</td>
+                              <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">{c.winRate}%</td>
+                              <td className={`px-2 py-1.5 text-right font-mono whitespace-nowrap ${pnlColor(c.totalPnlPct)}`}>{c.totalPnlPct > 0 ? "+" : ""}{c.totalPnlPct.toFixed(1)}%</td>
+                              <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap text-violet-300">{c.calmarRatio >= 99 ? "∞" : c.calmarRatio.toFixed(2)}</td>
+                              <td className={`px-2 py-1.5 text-right font-mono whitespace-nowrap ${c.oosWinRate == null ? "text-muted-foreground/40" : ""}`}>{c.oosWinRate != null ? `${c.oosWinRate}%` : "—"}</td>
+                              <td className={`px-2 py-1.5 text-right font-mono whitespace-nowrap ${pnlColor(c.oosPnlPct)}`}>{c.oosPnlPct != null ? `${c.oosPnlPct > 0 ? "+" : ""}${c.oosPnlPct.toFixed(1)}%` : "—"}</td>
+                              <td className={`px-2 py-1.5 text-right font-mono whitespace-nowrap ${c.oosCalmarRatio == null ? "text-muted-foreground/40" : "text-cyan-300"}`}>{c.oosCalmarRatio != null ? (c.oosCalmarRatio >= 99 ? "∞" : c.oosCalmarRatio.toFixed(2)) : "—"}</td>
+                              <td className={`px-2 py-1.5 text-right font-mono whitespace-nowrap ${robColor}`}>{c.robustnessScore != null ? `${c.robustnessScore}` : "—"}</td>
+                              <td className="px-2 py-1.5 text-center">
+                                <button
+                                  className="rounded px-1.5 py-0.5 text-[9px] bg-violet-900/40 hover:bg-violet-700/60 text-violet-300 transition-colors whitespace-nowrap"
+                                  onClick={() => {
+                                    setSlPct(c.slPct != null ? String(c.slPct) : "");
+                                    setTpPct(c.tpPct != null ? String(c.tpPct) : "");
+                                    setHoldingDays(String(c.holdingDays));
+                                    setResult(null);
+                                    setMode("single");
+                                  }}
+                                >
+                                  Apply
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Champion call-out */}
+                {optResult.candidates.length > 0 && (() => {
+                  const champ = optResult.candidates[0];
+                  return (
+                    <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/10 px-3 py-2 text-[10px] flex items-start gap-2">
+                      <span className="text-base leading-none">🥇</span>
+                      <div>
+                        <p className="font-semibold text-emerald-300">
+                          Best params: SL {champ.slPct != null ? `${champ.slPct}%` : "none"} · TP {champ.tpPct != null ? `${champ.tpPct}%` : "none"} · Hold {champ.holdingDays}d
+                        </p>
+                        <p className="text-muted-foreground mt-0.5">
+                          {champ.totalTrades}t · Win {champ.winRate}% · P&L {champ.totalPnlPct > 0 ? "+" : ""}{champ.totalPnlPct.toFixed(1)}%
+                          {champ.oosPnlPct != null && <> · OOS P&L {champ.oosPnlPct > 0 ? "+" : ""}{champ.oosPnlPct.toFixed(1)}%</>}
+                          {champ.robustnessScore != null && <> · Robustness {champ.robustnessScore}/100{champ.verdict ? ` — ${champ.verdict}` : ""}</>}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
         )}
       </CardContent>
     </Card>
