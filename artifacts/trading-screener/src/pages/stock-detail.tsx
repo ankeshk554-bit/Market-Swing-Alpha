@@ -220,6 +220,30 @@ function DeltaTooltip({ active, payload, label }: any) {
   );
 }
 
+// ─── Weekly bar aggregation ───────────────────────────────────────────────────
+
+function toWeeklyBars(bars: Array<{ date: string; open: number; high: number; low: number; close: number; volume: number }>) {
+  if (!bars.length) return bars;
+  const result: typeof bars = [];
+  let wKey = "", wOpen = 0, wHigh = 0, wLow = Infinity, wClose = 0, wVol = 0, wDate = "";
+  for (const bar of bars) {
+    const d = new Date(bar.date);
+    const day = d.getUTCDay();
+    const monday = new Date(d);
+    monday.setUTCDate(d.getUTCDate() - (day === 0 ? 6 : day - 1));
+    monday.setUTCHours(0, 0, 0, 0);
+    const key = monday.toISOString().split("T")[0];
+    if (key !== wKey) {
+      if (wKey) result.push({ date: wDate + "T00:00:00.000Z", open: wOpen, high: wHigh, low: wLow, close: wClose, volume: wVol });
+      wKey = key; wDate = key; wOpen = bar.open; wHigh = bar.high; wLow = bar.low; wClose = bar.close; wVol = bar.volume;
+    } else {
+      wHigh = Math.max(wHigh, bar.high); wLow = Math.min(wLow, bar.low); wClose = bar.close; wVol += bar.volume;
+    }
+  }
+  if (wKey) result.push({ date: wDate + "T00:00:00.000Z", open: wOpen, high: wHigh, low: wLow, close: wClose, volume: wVol });
+  return result;
+}
+
 // ─── Quick Stock View (for non-universe stocks) ───────────────────────────────
 
 function QuickStockView({ symbol, quick }: {
@@ -238,20 +262,32 @@ function QuickStockView({ symbol, quick }: {
   const [showQEma50, setShowQEma50] = useState(true);
   const [showQEma200, setShowQEma200] = useState(false);
   const [showQSR, setShowQSR] = useState(true);
+  const [chartTf, setChartTf] = useState<"D" | "W">("D");
 
-  const closes = quick.history.map(d => d.close);
-  const ema20vals  = computeEMA(closes, 20);
-  const ema50vals  = computeEMA(closes, 50);
-  const ema200vals = computeEMA(closes, 200);
+  const dailyChartData = useMemo(() => {
+    const closes = quick.history.map(d => d.close);
+    const ema20vals  = computeEMA(closes, 20);
+    const ema50vals  = computeEMA(closes, 50);
+    const ema200vals = computeEMA(closes, 200);
+    return quick.history.map((d, i) => ({
+      ...d, dateStr: d.date.split("T")[0], isBullish: d.close >= d.open,
+      ema20: ema20vals[i], ema50: ema50vals[i], ema200: ema200vals[i],
+    }));
+  }, [quick.history]);
 
-  const chartData = quick.history.map((d, i) => ({
-    ...d,
-    dateStr: d.date.split("T")[0],
-    isBullish: d.close >= d.open,
-    ema20:  ema20vals[i],
-    ema50:  ema50vals[i],
-    ema200: ema200vals[i],
-  }));
+  const weeklyChartData = useMemo(() => {
+    const wb = toWeeklyBars(quick.history);
+    const closes = wb.map(d => d.close);
+    const ema20vals  = computeEMA(closes, 20);
+    const ema50vals  = computeEMA(closes, 50);
+    const ema200vals = computeEMA(closes, 200);
+    return wb.map((d, i) => ({
+      ...d, dateStr: d.date.split("T")[0], isBullish: d.close >= d.open,
+      ema20: ema20vals[i], ema50: ema50vals[i], ema200: ema200vals[i],
+    }));
+  }, [quick.history]);
+
+  const chartData = chartTf === "W" ? weeklyChartData : dailyChartData;
   const minLow = chartData.length ? Math.min(...chartData.map(d => d.low)) * 0.98 : 0;
   const maxHigh = chartData.length ? Math.max(...chartData.map(d => d.high)) * 1.02 : 0;
   const qSrLevels = useMemo(() => detectSRLevels(chartData), [chartData]);
@@ -354,12 +390,18 @@ function QuickStockView({ symbol, quick }: {
       )}
 
       {/* Price chart */}
-      {chartData.length > 0 && (
+      {(dailyChartData.length > 0 || weeklyChartData.length > 0) && (
         <Card>
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between flex-wrap gap-2">
-              <CardTitle className="text-sm">Price History (3 months)</CardTitle>
+              <CardTitle className="text-sm">Price History</CardTitle>
               <div className="flex items-center gap-1">
+                {/* D/W toggle */}
+                {(["D", "W"] as const).map(tf => (
+                  <button key={tf} onClick={() => setChartTf(tf)}
+                    className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${chartTf === tf ? "bg-sky-500/20 text-sky-300 border-sky-500/40" : "text-muted-foreground border-border"}`}>{tf}</button>
+                ))}
+                <span className="text-muted-foreground/30 mx-0.5">|</span>
                 <button onClick={() => setShowQEma20(v => !v)}
                   className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showQEma20 ? "bg-yellow-500/20 text-yellow-400 border-yellow-500/40" : "text-muted-foreground border-border"}`}>EMA20</button>
                 <button onClick={() => setShowQEma50(v => !v)}
@@ -643,6 +685,7 @@ function ReverseDcfCard({ symbol }: { symbol: string }) {
 export default function StockDetail() {
   const { symbol } = useParams<{ symbol: string }>();
   const [period, setPeriod] = useState<"1mo" | "3mo" | "6mo" | "1y">("3mo");
+  const [chartTf, setChartTf] = useState<"D" | "W">("D");
   const [showVwap, setShowVwap] = useState(true);
   const [showAvwapPL, setShowAvwapPL] = useState(true);
   const [showAvwapSL, setShowAvwapSL] = useState(false);
@@ -654,7 +697,7 @@ export default function StockDetail() {
   const [orderOpen, setOrderOpen] = useState(false);
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
 
-  const { data, isLoading, isError } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol } as any });
+  const { data, isLoading, isError } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol, retry: false } as any });
   const addToWatchlistMutation = useAddToWatchlist();
 
   const { data: newsData, isLoading: newsLoading } = useQuery<NewsData>({
@@ -741,9 +784,27 @@ export default function StockDetail() {
     });
   }, [data, ofData]);
 
-  const minLow  = useMemo(() => chartData.length ? Math.min(...chartData.map(d => d.low))  * 0.98 : 0, [chartData]);
-  const maxHigh = useMemo(() => chartData.length ? Math.max(...chartData.map(d => d.high)) * 1.02 : 0, [chartData]);
-  const srLevels = useMemo(() => detectSRLevels(chartData), [chartData]);
+  // Weekly chart data: aggregate daily bars into weekly OHLCV + recompute EMAs
+  const weeklyChartData = useMemo(() => {
+    if (!data?.history?.length) return [];
+    const wb = toWeeklyBars(data.history);
+    const closes = wb.map(b => b.close);
+    const ema20v  = computeEMA(closes, 20);
+    const ema50v  = computeEMA(closes, 50);
+    const ema200v = computeEMA(closes, 200);
+    return wb.map((d, i) => ({
+      ...d, dateStr: d.date.split("T")[0], isBullish: d.close >= d.open,
+      ema20: ema20v[i], ema50: ema50v[i], ema200: ema200v[i],
+      vwap: null, vwapUpper1: null, vwapLower1: null, vwapUpper2: null, vwapLower2: null,
+      avwapPeriodLow: null, avwapSwingLow: null,
+      delta: null, cumulativeDelta: null, buyVolume: null, sellVolume: null,
+    }));
+  }, [data?.history]);
+
+  const displayChartData = chartTf === "W" ? weeklyChartData : chartData;
+  const minLow  = useMemo(() => displayChartData.length ? Math.min(...displayChartData.map(d => d.low))  * 0.98 : 0, [displayChartData]);
+  const maxHigh = useMemo(() => displayChartData.length ? Math.max(...displayChartData.map(d => d.high)) * 1.02 : 0, [displayChartData]);
+  const srLevels = useMemo(() => detectSRLevels(displayChartData), [displayChartData]);
 
   // Volume profile sorted low→high for chart display
   const volProfileData = useMemo(() =>
@@ -911,7 +972,13 @@ export default function StockDetail() {
                     >S/R</button>
                   </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex items-center gap-1">
+                  {/* D/W timeframe toggle */}
+                  {(["D", "W"] as const).map(tf => (
+                    <Button key={tf} variant={chartTf === tf ? "secondary" : "ghost"} size="sm"
+                      onClick={() => setChartTf(tf)} className="h-7 px-2.5 text-xs font-mono">{tf}</Button>
+                  ))}
+                  <span className="text-muted-foreground/30 mx-0.5 text-xs">|</span>
                   {(["1mo", "3mo", "6mo", "1y"] as const).map(p => (
                     <Button key={p} variant={period === p ? "default" : "ghost"} size="sm"
                       onClick={() => setPeriod(p)} className="h-7 px-3 text-xs">{p}</Button>
@@ -933,7 +1000,7 @@ export default function StockDetail() {
             <CardContent className="pt-4">
               <div className="h-[380px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={chartData} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
+                  <ComposedChart data={displayChartData} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
                     <XAxis dataKey="dateStr" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
                       tickLine={false} axisLine={false} minTickGap={30} />
@@ -996,7 +1063,7 @@ export default function StockDetail() {
               {/* Volume sub-chart */}
               <div className="h-[72px] w-full mt-1">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartData} margin={{ top: 0, right: 30, left: 10, bottom: 0 }}>
+                  <BarChart data={displayChartData} margin={{ top: 0, right: 30, left: 10, bottom: 0 }}>
                     <XAxis dataKey="dateStr" hide />
                     <YAxis hide />
                     <RechartsTooltip
@@ -1008,7 +1075,7 @@ export default function StockDetail() {
                       ) : null}
                     />
                     <Bar dataKey="volume" maxBarSize={10}>
-                      {chartData.map((d, i) => (
+                      {displayChartData.map((d, i) => (
                         <Cell key={i} fill={d.isBullish ? "rgba(34,197,94,0.55)" : "rgba(239,68,68,0.55)"} />
                       ))}
                     </Bar>

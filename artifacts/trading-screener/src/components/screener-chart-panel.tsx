@@ -81,6 +81,30 @@ function fmtVol(v: number) {
   return `${v}`;
 }
 
+// ─── Weekly bar aggregation ───────────────────────────────────────────────────
+
+function toWeeklyBars(bars: HistoryBar[]): HistoryBar[] {
+  if (!bars.length) return bars;
+  const result: HistoryBar[] = [];
+  let wKey = "", wOpen = 0, wHigh = 0, wLow = Infinity, wClose = 0, wVol = 0, wDate = "";
+  for (const bar of bars) {
+    const d = new Date(bar.date);
+    const day = d.getUTCDay();
+    const monday = new Date(d);
+    monday.setUTCDate(d.getUTCDate() - (day === 0 ? 6 : day - 1));
+    monday.setUTCHours(0, 0, 0, 0);
+    const key = monday.toISOString().split("T")[0];
+    if (key !== wKey) {
+      if (wKey) result.push({ date: wDate + "T00:00:00.000Z", open: wOpen, high: wHigh, low: wLow, close: wClose, volume: wVol });
+      wKey = key; wDate = key; wOpen = bar.open; wHigh = bar.high; wLow = bar.low; wClose = bar.close; wVol = bar.volume;
+    } else {
+      wHigh = Math.max(wHigh, bar.high); wLow = Math.min(wLow, bar.low); wClose = bar.close; wVol += bar.volume;
+    }
+  }
+  if (wKey) result.push({ date: wDate + "T00:00:00.000Z", open: wOpen, high: wHigh, low: wLow, close: wClose, volume: wVol });
+  return result;
+}
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface HistoryBar {
@@ -127,25 +151,29 @@ function ChartTooltip({ active, payload, label }: any) {
 // ─── Main panel ───────────────────────────────────────────────────────────────
 
 export function ScreenerChartPanel({ symbol, name, onClose, onBuy }: Props) {
+  const [chartTf, setChartTf] = React.useState<"D" | "W">("D");
+  const chartPeriod = chartTf === "W" ? "1y" : "3mo";
+
   // Stock + history
   const { data: stockData, isLoading: loadingStock } = useQuery<StockData>({
-    queryKey: ["stock-detail", symbol, "3mo"],
+    queryKey: ["stock-detail", symbol, chartPeriod],
     queryFn: async () => {
-      const r = await fetch(`${BASE}/api/stocks/${symbol}?period=3mo`);
+      const r = await fetch(`${BASE}/api/stocks/${symbol}?period=${chartPeriod}`);
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
     staleTime: 5 * 60_000,
   });
 
-  // VWAP / orderflow
+  // VWAP / orderflow (daily only)
   const { data: ofData } = useQuery<OrderFlowData>({
-    queryKey: ["orderflow", symbol, "3mo"],
+    queryKey: ["orderflow", symbol, chartPeriod],
     queryFn: async () => {
-      const r = await fetch(`${BASE}/api/stocks/${symbol}/orderflow?period=3mo`);
+      const r = await fetch(`${BASE}/api/stocks/${symbol}/orderflow?period=${chartPeriod}`);
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
+    enabled: chartTf === "D",
     staleTime: 10 * 60_000,
   });
 
@@ -169,10 +197,11 @@ export function ScreenerChartPanel({ symbol, name, onClose, onBuy }: Props) {
     staleTime: 4_000,
   });
 
-  // Build chart data with indicators
+  // Build chart data with indicators (daily or weekly)
   const chartData = useMemo(() => {
     if (!stockData?.history?.length) return [];
-    const closes = stockData.history.map(b => b.close);
+    const rawBars = chartTf === "W" ? toWeeklyBars(stockData.history) : stockData.history;
+    const closes = rawBars.map(b => b.close);
 
     const ema20  = computeEMA(closes, 20);
     const ema50  = computeEMA(closes, 50);
@@ -181,9 +210,9 @@ export function ScreenerChartPanel({ symbol, name, onClose, onBuy }: Props) {
     const { macdLine, signal, histogram } = computeMACD(closes);
 
     const ofByDate = new Map<string, OFBar>();
-    (ofData?.bars ?? []).forEach(b => ofByDate.set(b.date, b));
+    if (chartTf === "D") (ofData?.bars ?? []).forEach(b => ofByDate.set(b.date, b));
 
-    return stockData.history.map((bar, i) => {
+    return rawBars.map((bar, i) => {
       const dateStr = bar.date.split("T")[0];
       const of = ofByDate.get(dateStr);
       return {
@@ -202,9 +231,9 @@ export function ScreenerChartPanel({ symbol, name, onClose, onBuy }: Props) {
         avwap:  of?.avwapPeriodLow ?? null,
       };
     });
-  }, [stockData, ofData]);
+  }, [stockData, ofData, chartTf]);
 
-  const recentData = chartData.slice(-60); // last 60 bars for panel
+  const recentData = chartTf === "D" ? chartData.slice(-60) : chartData; // weekly: show all ~52 bars
 
   const prices = recentData.map(d => [d.high, d.low]).flat();
   const minP = Math.min(...prices) * 0.985;
@@ -280,12 +309,27 @@ export function ScreenerChartPanel({ symbol, name, onClose, onBuy }: Props) {
           </div>
         ) : (
           <>
-            {/* Indicator toggle legend */}
-            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] px-1">
-              <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-sky-400" />EMA20</span>
-              <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-amber-400" />EMA50</span>
-              <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-rose-400" />EMA200</span>
-              <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-purple-400" />VWAP</span>
+            {/* Indicator toggle legend + D/W timeframe toggle */}
+            <div className="flex items-center justify-between px-1">
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
+                <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-sky-400" />EMA20</span>
+                <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-amber-400" />EMA50</span>
+                <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-rose-400" />EMA200</span>
+                {chartTf === "D" && <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-purple-400" />VWAP</span>}
+              </div>
+              <div className="flex items-center gap-0.5">
+                {(["D", "W"] as const).map(tf => (
+                  <button
+                    key={tf}
+                    onClick={() => setChartTf(tf)}
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded border transition-all ${
+                      chartTf === tf
+                        ? "bg-sky-500/20 text-sky-300 border-sky-500/40"
+                        : "text-muted-foreground border-border hover:text-foreground"
+                    }`}
+                  >{tf}</button>
+                ))}
+              </div>
             </div>
 
             {/* ── Price Chart ─────────────────────────────────────────── */}

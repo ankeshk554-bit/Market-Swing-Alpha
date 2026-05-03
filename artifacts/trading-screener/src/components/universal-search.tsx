@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Search, TrendingUp, Star, Loader2 } from "lucide-react";
+import { Search, TrendingUp, Star, Loader2, ExternalLink } from "lucide-react";
 import { useLocation } from "wouter";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -110,6 +110,18 @@ export function UniversalSearch() {
                   </button>
                 </li>
               ))}
+              {/* Always show direct NSE lookup at the bottom */}
+              <li className="border-t border-border/30">
+                <button
+                  className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted/60 transition-colors text-left"
+                  onClick={() => handleSelect(query.toUpperCase())}
+                >
+                  <ExternalLink className="h-3 w-3 text-sky-400 shrink-0" />
+                  <span className="text-[10px] text-muted-foreground">
+                    View <span className="font-mono font-semibold text-sky-300">{query.toUpperCase()}</span> on NSE directly
+                  </span>
+                </button>
+              </li>
               {data?.source === "local+shoonya" && results.length > 0 && (
                 <li className="px-3 py-1.5 text-[9px] text-muted-foreground/50 border-t border-border/30 flex items-center gap-1">
                   <TrendingUp className="h-2.5 w-2.5" />
@@ -122,8 +134,20 @@ export function UniversalSearch() {
       )}
 
       {open && query && !isFetching && results.length === 0 && (
-        <div className="absolute z-50 mt-1 w-full bg-popover border border-border rounded-md shadow-lg px-3 py-2.5 text-xs text-muted-foreground">
-          No results for "{query}"
+        <div className="absolute z-50 mt-1 w-full bg-popover border border-border rounded-md shadow-lg overflow-hidden">
+          <p className="px-3 py-2 text-[11px] text-muted-foreground border-b border-border/30">
+            No results for "{query}" in screener universe
+          </p>
+          <button
+            className="w-full flex items-center gap-2.5 px-3 py-2.5 hover:bg-muted/60 transition-colors text-left"
+            onClick={() => handleSelect(query.toUpperCase())}
+          >
+            <ExternalLink className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+            <div>
+              <div className="text-sm font-mono font-semibold text-foreground">{query.toUpperCase()}</div>
+              <div className="text-[10px] text-muted-foreground">View on NSE directly — works for any listed stock</div>
+            </div>
+          </button>
         </div>
       )}
     </div>
