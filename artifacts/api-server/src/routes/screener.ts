@@ -218,6 +218,67 @@ router.get("/screener/vwap-scan", async (req, res) => {
   res.json({ results, scannedAt: new Date().toISOString(), cached: !!(vwapCache && Date.now() < vwapCache.expiresAt - VWAP_TTL + 1000) });
 });
 
+// GET /api/screener/rr-heatmap — Risk:Reward scatter data from VWAP bands + 52w position
+router.get("/screener/rr-heatmap", async (_req, res) => {
+  const scan = await runVWAPScan();
+
+  // Join with stocks table for 52w high/low
+  const symbols = scan.map(s => s.symbol);
+  const stockRows = symbols.length > 0
+    ? await db.select({ symbol: stocksTable.symbol, high52w: stocksTable.high52w, low52w: stocksTable.low52w })
+        .from(stocksTable)
+    : [];
+  const stock52w = new Map(stockRows.map(r => [r.symbol, { high52w: r.high52w ?? null, low52w: r.low52w ?? null }]));
+
+  const points = scan
+    .map(entry => {
+      const price    = entry.currentPrice;
+      const upper    = entry.vwapUpper1;
+      const lower    = entry.vwapLower1;
+      const band     = upper - lower;
+      if (band <= 0 || lower <= 0) return null;
+
+      // Risk = distance down to lower VWAP band (%)
+      const risk     = parseFloat(((price - lower) / price * 100).toFixed(2));
+      // Reward = distance up to upper VWAP band (%)
+      const reward   = parseFloat(((upper - price) / price * 100).toFixed(2));
+      const rrRatio  = risk > 0 ? parseFloat((reward / risk).toFixed(2)) : 0;
+
+      // 52-week position (0 = at 52w low, 100 = at 52w high)
+      const s52      = stock52w.get(entry.symbol);
+      const high52w  = s52?.high52w ?? null;
+      const low52w   = s52?.low52w  ?? null;
+      const range52w = (high52w !== null && low52w !== null) ? high52w - low52w : 0;
+      const pos52w   = range52w > 0 ? parseFloat(((price - low52w!) / range52w * 100).toFixed(1)) : 50;
+      const distToHigh52w = high52w ? parseFloat(((high52w - price) / price * 100).toFixed(1)) : null;
+
+      return {
+        symbol:        entry.symbol,
+        name:          entry.name,
+        sector:        entry.sector,
+        price,
+        vwap:          entry.vwap,
+        risk,
+        reward,
+        rrRatio,
+        score:         entry.score,
+        vwapSignal:    entry.vwapSignal,
+        slope:         entry.slope,
+        isPullback:    entry.isPullback,
+        orderFlowBias: entry.orderFlowBias,
+        mtfAlignment:  entry.mtfAlignment,
+        pos52w,
+        distToHigh52w,
+        high52w,
+        low52w,
+      };
+    })
+    .filter((p): p is NonNullable<typeof p> => p !== null && p.risk > 0 && p.reward > 0)
+    .sort((a, b) => b.rrRatio - a.rrRatio);
+
+  res.json({ points, count: points.length, scannedAt: new Date().toISOString() });
+});
+
 // POST /api/screener/run
 router.post("/screener/run", async (req, res) => {
   const body = RunScreenerBody.parse(req.body);

@@ -18,10 +18,11 @@ import { RsiBadge } from "@/components/rsi-badge";
 import {
   Play, Loader2, Filter, TrendingUp, TrendingDown, Minus,
   Activity, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown, BarChart2,
-  CheckCircle2, XCircle, MinusCircle, Info, ShieldCheck,
+  CheckCircle2, XCircle, MinusCircle, Info, ShieldCheck, Target,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ScreenerChartPanel } from "@/components/screener-chart-panel";
+import { RrHeatmap } from "@/components/rr-heatmap";
 import { OrderDialog } from "@/components/order-dialog";
 import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
@@ -467,6 +468,9 @@ export default function Screener() {
             <Activity className="h-3.5 w-3.5" />VWAP Scan
             {vwapScan && <span className="ml-1 bg-primary/20 text-primary text-[9px] px-1.5 py-0.5 rounded-full font-bold">{sortedVwap.length}</span>}
           </TabsTrigger>
+          <TabsTrigger value="rr-map" className="gap-1.5">
+            <Target className="h-3.5 w-3.5" />R:R Map
+          </TabsTrigger>
         </TabsList>
 
         {/* ── Custom Screener ──────────────────────────────────────────── */}
@@ -891,6 +895,11 @@ export default function Screener() {
             </Card>
           </div>
           </TooltipProvider>
+        </TabsContent>
+
+        {/* ── R:R Heatmap Tab ──────────────────────────────────────────── */}
+        <TabsContent value="rr-map" className="mt-4">
+          <RrHeatmap />
         </TabsContent>
       </Tabs>
 
