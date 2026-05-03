@@ -617,6 +617,53 @@ function btRollingEma(closes: number[], period: number): (number | null)[] {
   return result;
 }
 
+// ── Shared trade-stats helper (used by walk-forward split) ──────────────────
+type SummaryTrade = { pnlPct: number; holdingDays: number; exitReason: string };
+function computeTradeStats(trades: SummaryTrade[]) {
+  if (trades.length === 0) {
+    return {
+      totalTrades: 0, wins: 0, losses: 0, winRate: 0, totalPnlPct: 0,
+      avgPnlPct: 0, maxWinPct: 0, maxLossPct: 0, avgHoldingDays: 0,
+      maxDrawdownPct: 0, profitFactor: 0, calmarRatio: 0,
+      stopLossCount: 0, takeProfitCount: 0, timeExitCount: 0,
+    };
+  }
+  const wins   = trades.filter(t => t.pnlPct > 0).length;
+  const losses = trades.filter(t => t.pnlPct <= 0).length;
+  const totalPnl = parseFloat(trades.reduce((s, t) => s + t.pnlPct, 0).toFixed(2));
+
+  let peak = 0, cum = 0, maxDD = 0;
+  for (const t of trades) {
+    cum += t.pnlPct;
+    if (cum > peak) peak = cum;
+    const dd = cum - peak;
+    if (dd < maxDD) maxDD = dd;
+  }
+  const grossWins   = trades.filter(t => t.pnlPct > 0).reduce((s, t) => s + t.pnlPct, 0);
+  const grossLosses = trades.filter(t => t.pnlPct < 0).reduce((s, t) => s + Math.abs(t.pnlPct), 0);
+  const profitFactor = grossLosses > 0
+    ? parseFloat((grossWins / grossLosses).toFixed(2))
+    : grossWins > 0 ? 99.99 : 0;
+  const calmarRatio = maxDD < 0
+    ? parseFloat((totalPnl / Math.abs(maxDD)).toFixed(2))
+    : totalPnl > 0 ? 99.99 : 0;
+
+  return {
+    totalTrades: trades.length, wins, losses,
+    winRate:        parseFloat((wins / trades.length * 100).toFixed(1)),
+    totalPnlPct:    totalPnl,
+    avgPnlPct:      parseFloat((totalPnl / trades.length).toFixed(2)),
+    maxWinPct:      parseFloat(Math.max(...trades.map(t => t.pnlPct)).toFixed(2)),
+    maxLossPct:     parseFloat(Math.min(...trades.map(t => t.pnlPct)).toFixed(2)),
+    avgHoldingDays: parseFloat((trades.reduce((s, t) => s + t.holdingDays, 0) / trades.length).toFixed(1)),
+    maxDrawdownPct: parseFloat(maxDD.toFixed(2)),
+    profitFactor, calmarRatio,
+    stopLossCount:   trades.filter(t => t.exitReason === "Stop Loss").length,
+    takeProfitCount: trades.filter(t => t.exitReason === "Take Profit").length,
+    timeExitCount:   trades.filter(t => t.exitReason === "Time Exit").length,
+  };
+}
+
 interface BarIndicators {
   ema20: number | null;
   ema50: number | null;
@@ -874,6 +921,8 @@ const BacktestBodySchema = z.object({
   requireMtfFull:   z.boolean().optional(),
   requirePullback:  z.boolean().optional(),
   requireBuyFlow:   z.boolean().optional(),
+  walkForward:      z.boolean().optional(),
+  wfSplit:          z.number().min(0.4).max(0.8).default(0.6).optional(),
 });
 
 router.post("/autotrade/backtest", async (req, res) => {
@@ -908,8 +957,65 @@ router.post("/autotrade/backtest", async (req, res) => {
     minVwapScore, requireAboveVwap, requireMtfFull, requirePullback, requireBuyFlow,
   });
 
-  res.json({ symbol, lookbackDays, maxHoldingDays,
-    stopLossPct: stopLossPct ?? null, takeProfitPct: takeProfitPct ?? null, ...stats });
+  // ── Walk-Forward Analysis ────────────────────────────────────────────────
+  let walkForwardData: Record<string, unknown> | null = null;
+  if (parsed.data.walkForward && stats.trades.length >= 4) {
+    const wfSplit = parsed.data.wfSplit ?? 0.6;
+    const lbDate  = new Date();
+    lbDate.setDate(lbDate.getDate() - lookbackDays);
+    const cutoffMs  = lbDate.getTime() + (Date.now() - lbDate.getTime()) * wfSplit;
+    const cutoffStr = new Date(cutoffMs).toISOString().split("T")[0];
+
+    const isTrades  = stats.trades.filter(t => t.entryDate <= cutoffStr);
+    const oosTrades = stats.trades.filter(t => t.entryDate >  cutoffStr);
+    const isStats   = computeTradeStats(isTrades);
+    const oosStats  = computeTradeStats(oosTrades);
+
+    // Robustness score 0–100
+    let robustness = 50;
+    if (isStats.totalTrades > 0) {
+      const wrDeg = isStats.winRate > 0
+        ? (isStats.winRate - oosStats.winRate) / isStats.winRate
+        : 0;
+      const pnlSameSign = isStats.totalPnlPct > 0 && oosStats.totalPnlPct > 0;
+      const pnlDeg = Math.abs(isStats.totalPnlPct) > 0
+        ? Math.abs((isStats.totalPnlPct - oosStats.totalPnlPct) / isStats.totalPnlPct)
+        : 1;
+
+      robustness = Math.round(Math.max(0, Math.min(100,
+        50
+        + (pnlSameSign          ?  25 : -15)
+        + (oosStats.totalPnlPct > 0 ?  10 : -10)
+        + Math.max(-25, -wrDeg * 50)
+        + Math.max(-20, -pnlDeg * 20)
+        + (oosStats.calmarRatio > 1 ?  10 :   0)
+        + (oosStats.totalTrades < 2 ? -15 :   0)
+      )));
+    }
+
+    const periodStart = lbDate.toISOString().split("T")[0];
+    const verdict =
+      robustness >= 70 ? "Edge likely real" :
+      robustness >= 50 ? "Partially robust — review conditions" :
+      robustness >= 30 ? "Possible curve-fitting — use caution" :
+                         "Strategy likely overfit to historical data";
+
+    walkForwardData = {
+      split:          wfSplit,
+      cutoffDate:     cutoffStr,
+      inSample:       { ...isStats, period: `${periodStart} → ${cutoffStr}` },
+      outOfSample:    { ...oosStats, period: `${cutoffStr} → today` },
+      robustnessScore: robustness,
+      verdict,
+    };
+  }
+
+  res.json({
+    symbol, lookbackDays, maxHoldingDays,
+    stopLossPct: stopLossPct ?? null, takeProfitPct: takeProfitPct ?? null,
+    ...stats,
+    walkForward: walkForwardData,
+  });
 });
 
 // POST /api/autotrade/backtest/compare — run multiple rules on the same symbol and rank them

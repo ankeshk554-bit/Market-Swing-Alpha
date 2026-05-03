@@ -903,6 +903,13 @@ interface BacktestTrade {
   pnlPct: number;
   exitReason: "Stop Loss" | "Take Profit" | "Time Exit";
 }
+interface WFStats {
+  totalTrades: number; wins: number; losses: number; winRate: number;
+  totalPnlPct: number; avgPnlPct: number; maxWinPct: number; maxLossPct: number;
+  avgHoldingDays: number; maxDrawdownPct: number; profitFactor: number; calmarRatio: number;
+  stopLossCount: number; takeProfitCount: number; timeExitCount: number;
+  period: string;
+}
 interface BacktestResult {
   symbol: string;
   lookbackDays: number;
@@ -930,6 +937,14 @@ interface BacktestResult {
     bands: Array<{ step: number; p5: number; p25: number; p50: number; p75: number; p95: number }>;
     finalP5: number; finalP25: number; finalP50: number; finalP75: number; finalP95: number;
     ruinPct: number;
+  } | null;
+  walkForward: {
+    split: number;
+    cutoffDate: string;
+    inSample: WFStats;
+    outOfSample: WFStats;
+    robustnessScore: number;
+    verdict: string;
   } | null;
 }
 interface CompareRuleResult extends Omit<BacktestResult, "symbol" | "lookbackDays" | "maxHoldingDays"> {
@@ -1017,6 +1032,7 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
   const [tpPct, setTpPct]               = useState("");
   const [showTrades, setShowTrades]     = useState(false);
   const [result, setResult]             = useState<BacktestResult | null>(null);
+  const [walkFwd, setWalkFwd]           = useState(false);
 
   // Compare mode state
   const [selectedRuleIds, setSelectedRuleIds] = useState<Set<number>>(new Set());
@@ -1045,6 +1061,7 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
       if (ruleId && ruleId !== "none") body.ruleId = parseInt(ruleId);
       if (slPct) body.stopLossPct  = parseFloat(slPct);
       if (tpPct) body.takeProfitPct = parseFloat(tpPct);
+      if (walkFwd) body.walkForward = true;
       const r = await fetch(`${BASE}/api/autotrade/backtest`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
@@ -1179,6 +1196,18 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
                 />
               </div>
             </div>
+
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={walkFwd}
+                onChange={e => setWalkFwd(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-violet-500"
+              />
+              <span className="text-[11px] text-muted-foreground">
+                Walk-Forward Analysis <span className="text-violet-400/70">(IS 60% / OOS 40%)</span>
+              </span>
+            </label>
 
             <Button
               className="w-full h-8 text-xs bg-violet-700 hover:bg-violet-600"
@@ -1533,6 +1562,135 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
                       <span className="rounded-full border border-emerald-500/30 bg-emerald-950/20 px-2 py-0.5 text-emerald-300">TP exits: {result.takeProfitCount}</span>
                       <span className="rounded-full border border-muted/50 bg-muted/20 px-2 py-0.5 text-muted-foreground">Time exits: {result.timeExitCount}</span>
                     </div>
+
+                    {/* ── Walk-Forward Analysis Panel ────────────────── */}
+                    {result.walkForward && (() => {
+                      const wf = result.walkForward!;
+                      const scoreColor =
+                        wf.robustnessScore >= 70 ? "text-emerald-400" :
+                        wf.robustnessScore >= 50 ? "text-amber-400"   :
+                        wf.robustnessScore >= 30 ? "text-orange-400"  : "text-rose-400";
+                      const barColor =
+                        wf.robustnessScore >= 70 ? "bg-emerald-500" :
+                        wf.robustnessScore >= 50 ? "bg-amber-500"   :
+                        wf.robustnessScore >= 30 ? "bg-orange-500"  : "bg-rose-500";
+
+                      // Build dual equity curves from raw trades
+                      const isTrades  = result.trades.filter(t => t.entryDate <= wf.cutoffDate);
+                      const oosTrades = result.trades.filter(t => t.entryDate >  wf.cutoffDate);
+
+                      let isCum  = 0;
+                      const isPoints = [{ idx: 0, isPnl: 0 as number | null, oosPnl: null as number | null },
+                        ...isTrades.map((t, i)  => { isCum  += t.pnlPct; return { idx: i + 1,  isPnl: parseFloat(isCum.toFixed(2)),  oosPnl: null }; })];
+                      let oosCum = 0;
+                      const oosPoints = [{ idx: 0, isPnl: null as number | null, oosPnl: 0 as number | null },
+                        ...oosTrades.map((t, i) => { oosCum += t.pnlPct; return { idx: i + 1, isPnl: null, oosPnl: parseFloat(oosCum.toFixed(2)) }; })];
+
+                      // Stitch: IS points first (index 0..n), then OOS reset to 0 (index n..n+m)
+                      const baseLen = isPoints.length;
+                      const chartData: Array<{ x: number; is: number | null; oos: number | null; label: string }> = [
+                        ...isPoints.map((p, i) => ({ x: i, is: p.isPnl, oos: null as number | null, label: i === 0 ? "Start" : `I${i}` })),
+                        ...oosPoints.slice(1).map((p, i) => ({ x: baseLen + i, is: null as number | null, oos: p.oosPnl, label: i === 0 ? "OOS↓" : `O${i + 1}` })),
+                      ];
+                      const splitX = baseLen - 1;
+
+                      const wfRows: Array<{ label: string; is: string; oos: string; oosGood?: boolean }> = [
+                        { label: "Trades",       is: String(wf.inSample.totalTrades),                  oos: String(wf.outOfSample.totalTrades) },
+                        { label: "Win Rate",     is: `${wf.inSample.winRate}%`,                        oos: `${wf.outOfSample.winRate}%`,       oosGood: wf.outOfSample.winRate >= wf.inSample.winRate * 0.85 },
+                        { label: "Total P&L",    is: `${wf.inSample.totalPnlPct > 0 ? "+" : ""}${wf.inSample.totalPnlPct.toFixed(1)}%`,   oos: `${wf.outOfSample.totalPnlPct > 0 ? "+" : ""}${wf.outOfSample.totalPnlPct.toFixed(1)}%`, oosGood: wf.outOfSample.totalPnlPct > 0 },
+                        { label: "Max DD",       is: `${wf.inSample.maxDrawdownPct.toFixed(1)}%`,      oos: `${wf.outOfSample.maxDrawdownPct.toFixed(1)}%`, oosGood: Math.abs(wf.outOfSample.maxDrawdownPct) <= Math.abs(wf.inSample.maxDrawdownPct) * 1.5 },
+                        { label: "Profit Factor",is: wf.inSample.profitFactor >= 99 ? "∞" : String(wf.inSample.profitFactor),  oos: wf.outOfSample.profitFactor >= 99 ? "∞" : String(wf.outOfSample.profitFactor), oosGood: wf.outOfSample.profitFactor >= 1 },
+                        { label: "Calmar",       is: wf.inSample.calmarRatio >= 99 ? "∞" : String(wf.inSample.calmarRatio),    oos: wf.outOfSample.calmarRatio >= 99 ? "∞" : String(wf.outOfSample.calmarRatio),    oosGood: wf.outOfSample.calmarRatio > 0 },
+                      ];
+
+                      return (
+                        <div className="rounded-lg border border-violet-500/20 bg-violet-950/10 p-3 space-y-3">
+                          {/* Header */}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-semibold text-violet-300 uppercase tracking-wider">Walk-Forward</span>
+                              <span className="text-[10px] text-muted-foreground">IS {Math.round(wf.split * 100)}% / OOS {Math.round((1 - wf.split) * 100)}%</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <span className={`text-sm font-bold tabular-nums ${scoreColor}`}>{wf.robustnessScore}</span>
+                              <span className="text-[10px] text-muted-foreground">/100</span>
+                            </div>
+                          </div>
+
+                          {/* Robustness bar + verdict */}
+                          <div className="space-y-1">
+                            <div className="h-1.5 rounded-full bg-muted/30 overflow-hidden">
+                              <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${wf.robustnessScore}%` }} />
+                            </div>
+                            <p className={`text-[10px] font-medium ${scoreColor}`}>{wf.verdict}</p>
+                          </div>
+
+                          {/* IS vs OOS comparison table */}
+                          <div className="rounded-md border border-border overflow-hidden">
+                            <div className="grid grid-cols-3 gap-0 bg-muted/30 px-2 py-1 text-[9px] text-muted-foreground font-semibold uppercase tracking-wider">
+                              <span>Metric</span>
+                              <span className="text-center text-violet-300">In-Sample</span>
+                              <span className="text-center text-cyan-300">Out-of-Sample</span>
+                            </div>
+                            {wfRows.map(row => (
+                              <div key={row.label} className="grid grid-cols-3 gap-0 px-2 py-1 text-[10px] border-t border-border/50 hover:bg-muted/5">
+                                <span className="text-muted-foreground">{row.label}</span>
+                                <span className="text-center text-violet-200 font-mono">{row.is}</span>
+                                <span className={`text-center font-mono ${row.oosGood === undefined ? "text-cyan-200" : row.oosGood ? "text-emerald-400" : "text-rose-400"}`}>{row.oos}</span>
+                              </div>
+                            ))}
+                            <div className="grid grid-cols-3 gap-0 px-2 py-1 text-[9px] border-t border-border/50 bg-muted/10">
+                              <span className="text-muted-foreground/60 col-span-1">Period</span>
+                              <span className="text-center text-violet-200/50 font-mono col-span-1 truncate">{wf.inSample.period.split(" → ")[0]}</span>
+                              <span className="text-center text-cyan-200/50 font-mono col-span-1 truncate">{wf.outOfSample.period.split(" → ")[0]}</span>
+                            </div>
+                          </div>
+
+                          {/* Dual equity curve */}
+                          {chartData.length > 2 && (
+                            <div>
+                              <p className="text-[9px] text-muted-foreground mb-1">
+                                <span className="text-violet-400">■</span> In-Sample &nbsp;
+                                <span className="text-cyan-400">■</span> Out-of-Sample (independent P&amp;L)
+                              </p>
+                              <ResponsiveContainer width="100%" height={110}>
+                                <ComposedChart data={chartData} margin={{ top: 4, right: 4, left: -20, bottom: 0 }}>
+                                  <XAxis dataKey="x" hide />
+                                  <YAxis tick={{ fontSize: 9 }} tickFormatter={v => `${v > 0 ? "+" : ""}${v.toFixed(0)}%`} />
+                                  <Tooltip
+                                    contentStyle={{ background: "#0f172a", border: "1px solid #334155", borderRadius: 6, fontSize: 10 }}
+                                    formatter={(v: number, name: string) => [`${v > 0 ? "+" : ""}${v.toFixed(2)}%`, name === "is" ? "In-Sample" : "Out-of-Sample"]}
+                                    labelFormatter={(x: number) => chartData[x]?.label ?? ""}
+                                  />
+                                  <ReferenceLine y={0} stroke="#334155" strokeDasharray="3 3" />
+                                  <ReferenceLine x={splitX} stroke="#7c3aed" strokeDasharray="4 2" label={{ value: "↓OOS", position: "top", fontSize: 8, fill: "#a78bfa" }} />
+                                  <Area
+                                    type="monotone" dataKey="is"
+                                    stroke="#8b5cf6" strokeWidth={1.5}
+                                    fill="#8b5cf6" fillOpacity={0.15}
+                                    dot={false} connectNulls={false}
+                                    name="is"
+                                  />
+                                  <Line
+                                    type="monotone" dataKey="oos"
+                                    stroke="#22d3ee" strokeWidth={1.5}
+                                    dot={false} connectNulls={false}
+                                    name="oos"
+                                  />
+                                </ComposedChart>
+                              </ResponsiveContainer>
+                            </div>
+                          )}
+
+                          {/* Insufficient OOS trades warning */}
+                          {wf.outOfSample.totalTrades < 2 && (
+                            <p className="text-[10px] text-amber-400/80">
+                              ⚠ Only {wf.outOfSample.totalTrades} OOS trade(s) — increase lookback or relax conditions for a meaningful out-of-sample test.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <button
                       className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
