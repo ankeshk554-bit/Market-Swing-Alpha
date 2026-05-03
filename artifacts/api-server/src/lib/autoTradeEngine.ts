@@ -9,7 +9,7 @@
  */
 
 import { db, autoTradeRulesTable, autoTradeLogsTable } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { getShoonyaStatus, getFunds, placeOrder } from "./shoonya.js";
 import { fetchHistoricalBars } from "./yahooFetcher.js";
 import { broadcastEvent } from "./sseManager.js";
@@ -247,6 +247,148 @@ export async function executeTrigger(
   return { ok: logStatus !== "FAILED", orderId, error: logError, dryRun: isDryRun, status: logStatus };
 }
 
+// ─── Stop-Loss / Take-Profit auto-exit ────────────────────────────────────────
+
+export async function runStopLossTakeProfitCheck(): Promise<void> {
+  // 1. Get enabled BUY rules that have SL or TP set
+  const rules = await db.select().from(autoTradeRulesTable).where(eq(autoTradeRulesTable.enabled, true));
+  const slTpRules = rules.filter(r => {
+    const act = r.action as Action;
+    return act.type === "BUY" && (r.stopLossPct != null || r.takeProfitPct != null);
+  });
+  if (slTpRules.length === 0) return;
+
+  const slTpIds = new Set(slTpRules.map(r => r.id));
+
+  // 2. Fetch all ORDER_PLACED logs for those rules
+  const allLogs = await db.select().from(autoTradeLogsTable).where(eq(autoTradeLogsTable.status, "ORDER_PLACED"));
+  const relevantLogs = allLogs.filter(l => slTpIds.has(l.ruleId));
+
+  // 3. Build position map: ruleId:symbol → {rule, symbol, buys[], sells[]}
+  type PosEntry = {
+    rule: typeof rules[0];
+    symbol: string;
+    buys: { qty: number; price: number }[];
+    sells: { qty: number; price: number }[];
+  };
+  const posMap = new Map<string, PosEntry>();
+
+  for (const log of relevantLogs) {
+    const rule = slTpRules.find(r => r.id === log.ruleId);
+    if (!rule) continue;
+    const key = `${log.ruleId}:${log.symbol}`;
+    if (!posMap.has(key)) posMap.set(key, { rule, symbol: log.symbol, buys: [], sells: [] });
+    const pos = posMap.get(key)!;
+    const price = log.price ?? 0;
+    const qty = log.quantity ?? 0;
+    if (log.action === "BUY")  pos.buys.push({ qty, price });
+    if (log.action === "SELL") pos.sells.push({ qty, price });
+  }
+
+  // 4. For each open position, check SL/TP
+  for (const pos of posMap.values()) {
+    const totalBuyQty  = pos.buys.reduce((s, b) => s + b.qty, 0);
+    const totalSellQty = pos.sells.reduce((s, b) => s + b.qty, 0);
+    const netQty = totalBuyQty - totalSellQty;
+    if (netQty <= 0) continue;
+
+    const avgEntry = totalBuyQty > 0
+      ? pos.buys.reduce((s, b) => s + b.price * b.qty, 0) / totalBuyQty
+      : 0;
+    if (avgEntry <= 0) continue;
+
+    // Fetch current market price
+    let currentPrice: number | null = null;
+    try {
+      const bars = await fetchHistoricalBars(`${pos.symbol}.NS`, "1mo");
+      if (bars.length) currentPrice = bars[bars.length - 1].close;
+    } catch { continue; }
+    if (!currentPrice) continue;
+
+    const changePct = ((currentPrice - avgEntry) / avgEntry) * 100;
+    const sl = pos.rule.stopLossPct;
+    const tp = pos.rule.takeProfitPct;
+
+    let exitReason: string | null = null;
+    let exitType: "STOP_LOSS" | "TAKE_PROFIT" | null = null;
+    if (sl != null && changePct <= -sl) {
+      exitReason = `Stop Loss: ${changePct.toFixed(2)}% (limit: -${sl}%)`;
+      exitType = "STOP_LOSS";
+    } else if (tp != null && changePct >= tp) {
+      exitReason = `Take Profit: +${changePct.toFixed(2)}% (target: +${tp}%)`;
+      exitType = "TAKE_PROFIT";
+    }
+    if (!exitReason || !exitType) continue;
+
+    logger.info({ ruleId: pos.rule.id, symbol: pos.symbol, changePct: changePct.toFixed(2), exitType }, "AutoTrade: SL/TP triggered, placing exit order");
+
+    // Place market SELL for netQty
+    const shoonyaStatus = getShoonyaStatus();
+    const origAction = pos.rule.action as Action;
+    let orderId: string | undefined;
+    let logStatus = "ORDER_PLACED";
+    let logError: string | undefined;
+
+    if (!shoonyaStatus.connected) {
+      logStatus = "FAILED";
+      logError = "Shoonya not connected";
+    } else {
+      try {
+        const result = await placeOrder({
+          symbol: pos.symbol,
+          exchange: "NSE",
+          transactionType: "S",
+          quantity: netQty,
+          price: 0,
+          product: origAction.product,
+          priceType: "MKT",
+          retention: "DAY",
+          remarks: `AutoTrade SL/TP: ${pos.rule.name} — ${exitReason}`,
+        });
+        if (result.ok) {
+          orderId = result.orderId;
+        } else {
+          logStatus = "FAILED";
+          logError = result.error;
+        }
+      } catch (err: any) {
+        logStatus = "FAILED";
+        logError = err.message;
+      }
+    }
+
+    await db.insert(autoTradeLogsTable).values({
+      ruleId: pos.rule.id,
+      ruleName: pos.rule.name,
+      symbol: pos.symbol,
+      action: "SELL",
+      triggerReason: exitReason,
+      orderId: orderId ?? null,
+      status: logStatus,
+      price: currentPrice,
+      quantity: netQty,
+      error: logError ?? null,
+    });
+
+    broadcastEvent({
+      type: "autotrade_trigger",
+      data: {
+        ruleName: pos.rule.name,
+        symbol: pos.symbol,
+        action: "SELL",
+        status: logStatus,
+        orderId: orderId ?? null,
+        error: logError ?? null,
+        quantity: netQty,
+        isDryRun: false,
+        reason: exitReason,
+        exitType,
+        timestamp: new Date().toISOString(),
+      },
+    });
+  }
+}
+
 // ─── Main evaluation cycle ────────────────────────────────────────────────────
 
 export async function runAutoTradeCheck(scanEntries: ScanEntry[]): Promise<void> {
@@ -346,6 +488,7 @@ export function startAutoTradeScheduler(getScanEntries: () => Promise<ScanEntry[
     try {
       const entries = await getScanEntries();
       await runAutoTradeCheck(entries);
+      await runStopLossTakeProfitCheck();
     } catch (err) {
       logger.error({ err }, "AutoTrade: check cycle error");
     }

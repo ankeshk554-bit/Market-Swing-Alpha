@@ -34,6 +34,8 @@ const RuleSchema = z.object({
   action:          ActionSchema,
   enabled:         z.boolean().default(true),
   maxTradesPerDay: z.number().int().min(1).max(10).default(1),
+  stopLossPct:     z.number().min(0.1).max(50).nullable().optional(),
+  takeProfitPct:   z.number().min(0.1).max(200).nullable().optional(),
 });
 
 // GET /api/autotrade/rules
@@ -60,9 +62,10 @@ router.post("/autotrade/rules", async (req, res) => {
     res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
     return;
   }
-  const { name, symbol, conditions, action, enabled, maxTradesPerDay } = parsed.data;
+  const { name, symbol, conditions, action, enabled, maxTradesPerDay, stopLossPct, takeProfitPct } = parsed.data;
   const [rule] = await db.insert(autoTradeRulesTable).values({
     name, symbol: symbol ?? null, conditions, action, enabled, maxTradesPerDay, tradesTodayCount: 0,
+    stopLossPct: stopLossPct ?? null, takeProfitPct: takeProfitPct ?? null,
   }).returning();
   req.log.info({ ruleId: rule.id, name }, "Auto-trade rule created");
   res.json({ ok: true, rule });

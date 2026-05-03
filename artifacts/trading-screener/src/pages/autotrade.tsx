@@ -56,6 +56,8 @@ interface AutoTradeRule {
   enabled: boolean;
   maxTradesPerDay: number;
   tradesTodayCount: number;
+  stopLossPct: number | null;
+  takeProfitPct: number | null;
   lastTriggeredAt: string | null;
   createdAt: string;
 }
@@ -806,6 +808,16 @@ function RuleCard({ rule, onToggle, onDelete, onTrigger }: {
                   <span key={t} className="text-[10px] bg-muted/40 border border-border rounded px-1.5 py-0.5 text-muted-foreground">{t}</span>
                 ))
               }
+              {rule.stopLossPct != null && (
+                <span className="text-[10px] bg-rose-950/40 border border-rose-500/30 rounded px-1.5 py-0.5 text-rose-300 font-medium">
+                  SL {rule.stopLossPct}%
+                </span>
+              )}
+              {rule.takeProfitPct != null && (
+                <span className="text-[10px] bg-emerald-950/40 border border-emerald-500/30 rounded px-1.5 py-0.5 text-emerald-300 font-medium">
+                  TP {rule.takeProfitPct}%
+                </span>
+              )}
             </div>
 
             {/* Action detail */}
@@ -897,6 +909,8 @@ const DEFAULT_FORM = {
   priceType: "MKT" as "MKT" | "LMT",
   product: "C" as "C" | "M",
   maxTradesPerDay: "1",
+  stopLossPct: "",
+  takeProfitPct: "",
 };
 
 function AddRuleDialog({ open, onClose, onSave }: {
@@ -937,6 +951,8 @@ function AddRuleDialog({ open, onClose, onSave }: {
       action,
       enabled: true,
       maxTradesPerDay: parseInt(form.maxTradesPerDay),
+      stopLossPct: form.stopLossPct ? parseFloat(form.stopLossPct) : null,
+      takeProfitPct: form.takeProfitPct ? parseFloat(form.takeProfitPct) : null,
     });
 
     setForm(DEFAULT_FORM);
@@ -1073,6 +1089,56 @@ function AddRuleDialog({ open, onClose, onSave }: {
               <div className="flex items-center justify-between">
                 <Label className="text-xs">Max trades per day</Label>
                 <Input value={form.maxTradesPerDay} onChange={e => set("maxTradesPerDay", e.target.value)} className="w-28 h-7 text-xs text-right" type="number" min="1" max="10" />
+              </div>
+            </div>
+          </div>
+
+          <Separator />
+
+          {/* Exit Rules */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1">Auto-Exit (Stop Loss / Take Profit)</p>
+            <p className="text-[10px] text-muted-foreground mb-3">
+              Engine checks every 5 min. If triggered, automatically places a SELL to close the position.
+            </p>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <Label className="text-xs text-rose-400">Stop Loss %</Label>
+                  <p className="text-[10px] text-muted-foreground">Exit if position falls by this %</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    placeholder="e.g. 2"
+                    value={form.stopLossPct}
+                    onChange={e => set("stopLossPct", e.target.value)}
+                    className="w-24 h-7 text-xs text-right"
+                    type="number"
+                    min="0.1"
+                    max="50"
+                    step="0.5"
+                  />
+                  <span className="text-xs text-muted-foreground">%</span>
+                </div>
+              </div>
+              <div className="flex items-center justify-between">
+                <div>
+                  <Label className="text-xs text-emerald-400">Take Profit %</Label>
+                  <p className="text-[10px] text-muted-foreground">Exit if position gains by this %</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    placeholder="e.g. 4"
+                    value={form.takeProfitPct}
+                    onChange={e => set("takeProfitPct", e.target.value)}
+                    className="w-24 h-7 text-xs text-right"
+                    type="number"
+                    min="0.1"
+                    max="200"
+                    step="0.5"
+                  />
+                  <span className="text-xs text-muted-foreground">%</span>
+                </div>
               </div>
             </div>
           </div>

@@ -192,6 +192,8 @@ export const autoTradeRulesTable = pgTable("auto_trade_rules", {
   enabled: boolean("enabled").notNull().default(true),
   maxTradesPerDay: integer("max_trades_per_day").notNull().default(1),
   tradesTodayCount: integer("trades_today_count").notNull().default(0),
+  stopLossPct: real("stop_loss_pct"),
+  takeProfitPct: real("take_profit_pct"),
   lastTriggeredAt: timestamp("last_triggered_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
