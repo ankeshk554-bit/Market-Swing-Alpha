@@ -19,6 +19,7 @@ import autotradeRouter from "./autotrade.js";
 import optionsRouter from "./options.js";
 import breakoutsRouter from "./breakouts.js";
 import volumeProfileRouter from "./volumeProfile.js";
+import rsiDivergenceRouter from "./rsiDivergence.js";
 
 const router: IRouter = Router();
 
@@ -42,5 +43,6 @@ router.use(autotradeRouter);
 router.use(optionsRouter);
 router.use(breakoutsRouter);
 router.use(volumeProfileRouter);
+router.use(rsiDivergenceRouter);
 
 export default router;
