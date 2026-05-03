@@ -923,8 +923,83 @@ interface BacktestResult {
   timeExitCount: number;
   trades: BacktestTrade[];
 }
+interface CompareRuleResult extends Omit<BacktestResult, "symbol" | "lookbackDays" | "maxHoldingDays"> {
+  rank: number;
+  ruleId: number;
+  ruleName: string;
+  conditions: Record<string, any>;
+}
+interface CompareResult {
+  symbol: string;
+  lookbackDays: number;
+  maxHoldingDays: number;
+  results: CompareRuleResult[];
+}
+
+const RANK_MEDALS = ["🥇", "🥈", "🥉"];
+
+function conditionBadges(c: Record<string, any>) {
+  const badges: { label: string; color: string }[] = [];
+  if (c.requireAboveVwap) badges.push({ label: "Above EMA20", color: "bg-blue-950/40 text-blue-300 border-blue-700/30" });
+  if (c.requireMtfFull)   badges.push({ label: "EMA20>50", color: "bg-violet-950/40 text-violet-300 border-violet-700/30" });
+  if (c.requirePullback)  badges.push({ label: "Pullback", color: "bg-amber-950/40 text-amber-300 border-amber-700/30" });
+  if (c.requireBuyFlow)   badges.push({ label: "Vol Surge", color: "bg-cyan-950/40 text-cyan-300 border-cyan-700/30" });
+  if (c.minVwapScore)     badges.push({ label: `Score≥${c.minVwapScore}`, color: "bg-emerald-950/40 text-emerald-300 border-emerald-700/30" });
+  return badges;
+}
+
+function BacktestSharedConfig({
+  lookbackDays, setLookbackDays, holdingDays, setHoldingDays, slPct, setSlPct, tpPct, setTpPct,
+}: {
+  lookbackDays: string; setLookbackDays: (v: string) => void;
+  holdingDays: string;  setHoldingDays:  (v: string) => void;
+  slPct: string;        setSlPct:        (v: string) => void;
+  tpPct: string;        setTpPct:        (v: string) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="space-y-1">
+        <Label className="text-xs text-muted-foreground">Lookback</Label>
+        <Select value={lookbackDays} onValueChange={setLookbackDays}>
+          <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="30">30 days</SelectItem>
+            <SelectItem value="60">60 days</SelectItem>
+            <SelectItem value="90">90 days</SelectItem>
+            <SelectItem value="180">180 days</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <Label className="text-xs text-muted-foreground">Max holding</Label>
+        <Select value={holdingDays} onValueChange={setHoldingDays}>
+          <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="5">5 days</SelectItem>
+            <SelectItem value="10">10 days</SelectItem>
+            <SelectItem value="20">20 days</SelectItem>
+            <SelectItem value="30">30 days</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <Label className="text-xs text-rose-400">SL% override</Label>
+        <Input placeholder="e.g. 2" value={slPct} onChange={e => setSlPct(e.target.value)}
+          type="number" min="0.1" max="50" step="0.5" className="h-8 text-xs text-right" />
+      </div>
+      <div className="space-y-1">
+        <Label className="text-xs text-emerald-400">TP% override</Label>
+        <Input placeholder="e.g. 5" value={tpPct} onChange={e => setTpPct(e.target.value)}
+          type="number" min="0.1" max="200" step="0.5" className="h-8 text-xs text-right" />
+      </div>
+    </div>
+  );
+}
 
 function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
+  const [mode, setMode] = useState<"single" | "compare">("single");
+
+  // Single mode state
   const [ruleId, setRuleId]             = useState<string>("none");
   const [symbol, setSymbol]             = useState("");
   const [lookbackDays, setLookbackDays] = useState("90");
@@ -934,255 +1009,456 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
   const [showTrades, setShowTrades]     = useState(false);
   const [result, setResult]             = useState<BacktestResult | null>(null);
 
+  // Compare mode state
+  const [selectedRuleIds, setSelectedRuleIds] = useState<Set<number>>(new Set());
+  const [cmpSymbol, setCmpSymbol]             = useState("");
+  const [cmpLookback, setCmpLookback]         = useState("90");
+  const [cmpHolding, setCmpHolding]           = useState("10");
+  const [cmpSl, setCmpSl]                     = useState("");
+  const [cmpTp, setCmpTp]                     = useState("");
+  const [compareResult, setCompareResult]     = useState<CompareResult | null>(null);
+
   const selectedRule = ruleId !== "none" ? rules.find(r => r.id === parseInt(ruleId)) : undefined;
+  const symToUse = symbol.trim().toUpperCase() || selectedRule?.symbol || "";
 
-  const mutation = useMutation<BacktestResult, Error, void>({
+  const toggleRuleId = (id: number) =>
+    setSelectedRuleIds(prev => { const s = new Set(prev); s.has(id) ? s.delete(id) : s.add(id); return s; });
+
+  // Single mode mutation
+  const singleMutation = useMutation<BacktestResult, Error, void>({
     mutationFn: async () => {
-      const sym = symbol.trim().toUpperCase() ||
-        (selectedRule?.symbol ?? "");
-      if (!sym) throw new Error("Enter a symbol to backtest");
-
+      if (!symToUse) throw new Error("Enter a symbol to backtest");
       const body: Record<string, unknown> = {
-        symbol: sym,
+        symbol: symToUse,
         lookbackDays: parseInt(lookbackDays),
         maxHoldingDays: parseInt(holdingDays),
       };
       if (ruleId && ruleId !== "none") body.ruleId = parseInt(ruleId);
-      if (slPct)  body.stopLossPct  = parseFloat(slPct);
-      if (tpPct)  body.takeProfitPct = parseFloat(tpPct);
-      // Pass rule conditions directly if no ruleId override from server needed
-      if (selectedRule && ruleId === "none") {
-        const c = selectedRule.conditions;
-        if (c.minVwapScore     !== undefined) body.minVwapScore     = c.minVwapScore;
-        if (c.requireAboveVwap !== undefined) body.requireAboveVwap = c.requireAboveVwap;
-        if (c.requireMtfFull   !== undefined) body.requireMtfFull   = c.requireMtfFull;
-        if (c.requirePullback  !== undefined) body.requirePullback  = c.requirePullback;
-        if (c.requireBuyFlow   !== undefined) body.requireBuyFlow   = c.requireBuyFlow;
-      }
-
+      if (slPct) body.stopLossPct  = parseFloat(slPct);
+      if (tpPct) body.takeProfitPct = parseFloat(tpPct);
       const r = await fetch(`${BASE}/api/autotrade/backtest`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
-      if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
-        throw new Error((j as any).error ?? "Backtest failed");
-      }
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error((j as any).error ?? "Backtest failed"); }
       return r.json();
     },
     onSuccess: data => { setResult(data); setShowTrades(false); },
     onError: err => toast.error(err.message),
   });
 
-  const symToUse = symbol.trim().toUpperCase() || selectedRule?.symbol || "";
+  // Compare mode mutation
+  const compareMutation = useMutation<CompareResult, Error, void>({
+    mutationFn: async () => {
+      const sym = cmpSymbol.trim().toUpperCase();
+      if (!sym) throw new Error("Enter a symbol to compare on");
+      if (selectedRuleIds.size === 0) throw new Error("Select at least one rule to compare");
+      const body: Record<string, unknown> = {
+        ruleIds: Array.from(selectedRuleIds),
+        symbol: sym,
+        lookbackDays: parseInt(cmpLookback),
+        maxHoldingDays: parseInt(cmpHolding),
+      };
+      if (cmpSl) body.stopLossPct  = parseFloat(cmpSl);
+      if (cmpTp) body.takeProfitPct = parseFloat(cmpTp);
+      const r = await fetch(`${BASE}/api/autotrade/backtest/compare`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error((j as any).error ?? "Compare failed"); }
+      return r.json();
+    },
+    onSuccess: data => setCompareResult(data),
+    onError: err => toast.error(err.message),
+  });
 
   return (
     <Card>
       <CardHeader className="pb-2">
-        <div className="flex items-center gap-2">
-          <FlaskConical className="h-4 w-4 text-violet-400" />
-          <CardTitle className="text-sm">Strategy Backtest</CardTitle>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <FlaskConical className="h-4 w-4 text-violet-400" />
+            <CardTitle className="text-sm">Strategy Backtest</CardTitle>
+          </div>
+          {/* Mode toggle */}
+          <div className="flex rounded-md border border-border overflow-hidden text-[10px] shrink-0">
+            <button
+              className={`px-3 py-1.5 transition-colors ${mode === "single" ? "bg-violet-900/50 text-violet-200" : "text-muted-foreground hover:bg-muted/30"}`}
+              onClick={() => setMode("single")}
+            >
+              Single
+            </button>
+            <button
+              className={`px-3 py-1.5 border-l border-border transition-colors ${mode === "compare" ? "bg-violet-900/50 text-violet-200" : "text-muted-foreground hover:bg-muted/30"}`}
+              onClick={() => setMode("compare")}
+            >
+              Compare Rules
+            </button>
+          </div>
         </div>
         <CardDescription className="text-[11px]">
-          Replay rule conditions on 1 year of daily bars to see how often they would have triggered and what the simulated P&L would be.
+          {mode === "single"
+            ? "Replay rule conditions on 1 year of daily bars to see how often they would have triggered and what the simulated P&L would be."
+            : "Run multiple saved rules on the same symbol and period — see which conditions perform best in a ranked table."}
         </CardDescription>
       </CardHeader>
+
       <CardContent className="space-y-4">
-        {/* Config row */}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Rule (optional)</Label>
-            <Select value={ruleId} onValueChange={setRuleId}>
-              <SelectTrigger className="h-8 text-xs">
-                <SelectValue placeholder="Custom / No rule" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">Custom (no rule)</SelectItem>
-                {rules.map(r => (
-                  <SelectItem key={r.id} value={String(r.id)}>{r.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Symbol</Label>
-            <Input
-              placeholder={selectedRule?.symbol ?? "RELIANCE"}
-              value={symbol}
-              onChange={e => setSymbol(e.target.value.toUpperCase())}
-              className="h-8 text-xs font-mono"
-            />
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Lookback</Label>
-            <Select value={lookbackDays} onValueChange={setLookbackDays}>
-              <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="30">30 days</SelectItem>
-                <SelectItem value="60">60 days</SelectItem>
-                <SelectItem value="90">90 days</SelectItem>
-                <SelectItem value="180">180 days</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs text-muted-foreground">Max holding</Label>
-            <Select value={holdingDays} onValueChange={setHoldingDays}>
-              <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="5">5 days</SelectItem>
-                <SelectItem value="10">10 days</SelectItem>
-                <SelectItem value="20">20 days</SelectItem>
-                <SelectItem value="30">30 days</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs text-rose-400">SL% override</Label>
-            <Input
-              placeholder={selectedRule?.stopLossPct ? String(selectedRule.stopLossPct) : "e.g. 2"}
-              value={slPct}
-              onChange={e => setSlPct(e.target.value)}
-              type="number" min="0.1" max="50" step="0.5"
-              className="h-8 text-xs text-right"
-            />
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs text-emerald-400">TP% override</Label>
-            <Input
-              placeholder={selectedRule?.takeProfitPct ? String(selectedRule.takeProfitPct) : "e.g. 5"}
-              value={tpPct}
-              onChange={e => setTpPct(e.target.value)}
-              type="number" min="0.1" max="200" step="0.5"
-              className="h-8 text-xs text-right"
-            />
-          </div>
-        </div>
-
-        <Button
-          className="w-full h-8 text-xs bg-violet-700 hover:bg-violet-600"
-          onClick={() => mutation.mutate()}
-          disabled={mutation.isPending || !symToUse}
-        >
-          {mutation.isPending
-            ? <><RefreshCw className="h-3 w-3 mr-1.5 animate-spin" /> Running backtest…</>
-            : <><FlaskConical className="h-3 w-3 mr-1.5" /> Run Backtest{symToUse ? ` on ${symToUse}` : ""}</>
-          }
-        </Button>
-
-        {/* Results */}
-        {result && (
-          <div className="space-y-3 pt-1">
-            <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-              <span className="font-mono font-semibold text-foreground">{result.symbol}</span>
-              <span>·</span>
-              <span>{result.lookbackDays}d lookback</span>
-              <span>·</span>
-              <span>max {result.maxHoldingDays}d hold</span>
-              {result.stopLossPct   && <><span>·</span><span className="text-rose-400">SL {result.stopLossPct}%</span></>}
-              {result.takeProfitPct && <><span>·</span><span className="text-emerald-400">TP {result.takeProfitPct}%</span></>}
+        {/* ── SINGLE MODE ── */}
+        {mode === "single" && (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Rule (optional)</Label>
+                <Select value={ruleId} onValueChange={setRuleId}>
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue placeholder="Custom / No rule" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Custom (no rule)</SelectItem>
+                    {rules.map(r => (
+                      <SelectItem key={r.id} value={String(r.id)}>{r.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Symbol</Label>
+                <Input
+                  placeholder={selectedRule?.symbol ?? "RELIANCE"}
+                  value={symbol}
+                  onChange={e => setSymbol(e.target.value.toUpperCase())}
+                  className="h-8 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Lookback</Label>
+                <Select value={lookbackDays} onValueChange={setLookbackDays}>
+                  <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="30">30 days</SelectItem>
+                    <SelectItem value="60">60 days</SelectItem>
+                    <SelectItem value="90">90 days</SelectItem>
+                    <SelectItem value="180">180 days</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-muted-foreground">Max holding</Label>
+                <Select value={holdingDays} onValueChange={setHoldingDays}>
+                  <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="5">5 days</SelectItem>
+                    <SelectItem value="10">10 days</SelectItem>
+                    <SelectItem value="20">20 days</SelectItem>
+                    <SelectItem value="30">30 days</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-rose-400">SL% override</Label>
+                <Input
+                  placeholder={selectedRule?.stopLossPct ? String(selectedRule.stopLossPct) : "e.g. 2"}
+                  value={slPct} onChange={e => setSlPct(e.target.value)}
+                  type="number" min="0.1" max="50" step="0.5" className="h-8 text-xs text-right"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-emerald-400">TP% override</Label>
+                <Input
+                  placeholder={selectedRule?.takeProfitPct ? String(selectedRule.takeProfitPct) : "e.g. 5"}
+                  value={tpPct} onChange={e => setTpPct(e.target.value)}
+                  type="number" min="0.1" max="200" step="0.5" className="h-8 text-xs text-right"
+                />
+              </div>
             </div>
 
-            {result.totalTrades === 0 ? (
-              <div className="rounded-lg border border-dashed p-6 text-center">
-                <p className="text-sm text-muted-foreground">No trades triggered in this period</p>
-                <p className="text-[11px] text-muted-foreground/60 mt-1">Try relaxing conditions or increasing the lookback window</p>
-              </div>
-            ) : (
-              <>
-                {/* Stat cards */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                  {[
-                    {
-                      label: "Total Trades",
-                      value: result.totalTrades,
-                      sub: `${result.wins}W / ${result.losses}L`,
-                      color: "text-foreground",
-                    },
-                    {
-                      label: "Win Rate",
-                      value: `${result.winRate}%`,
-                      sub: result.winRate >= 50 ? "Above avg" : "Below avg",
-                      color: result.winRate >= 50 ? "text-emerald-400" : "text-rose-400",
-                    },
-                    {
-                      label: "Avg P&L / Trade",
-                      value: `${result.avgPnlPct > 0 ? "+" : ""}${result.avgPnlPct}%`,
-                      sub: `Best: +${result.maxWinPct}% / Worst: ${result.maxLossPct}%`,
-                      color: result.avgPnlPct >= 0 ? "text-emerald-400" : "text-rose-400",
-                    },
-                    {
-                      label: "Total Return",
-                      value: `${result.totalPnlPct > 0 ? "+" : ""}${result.totalPnlPct}%`,
-                      sub: `Avg hold: ${result.avgHoldingDays}d`,
-                      color: result.totalPnlPct >= 0 ? "text-emerald-400" : "text-rose-400",
-                    },
-                  ].map(s => (
-                    <div key={s.label} className="rounded-lg border bg-card p-2.5">
-                      <p className="text-[10px] text-muted-foreground mb-0.5">{s.label}</p>
-                      <p className={`text-base font-bold ${s.color}`}>{s.value}</p>
-                      <p className="text-[10px] text-muted-foreground/70 truncate">{s.sub}</p>
-                    </div>
-                  ))}
+            <Button
+              className="w-full h-8 text-xs bg-violet-700 hover:bg-violet-600"
+              onClick={() => singleMutation.mutate()}
+              disabled={singleMutation.isPending || !symToUse}
+            >
+              {singleMutation.isPending
+                ? <><RefreshCw className="h-3 w-3 mr-1.5 animate-spin" /> Running backtest…</>
+                : <><FlaskConical className="h-3 w-3 mr-1.5" /> Run Backtest{symToUse ? ` on ${symToUse}` : ""}</>
+              }
+            </Button>
+
+            {result && (
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center gap-2 text-[10px] text-muted-foreground flex-wrap">
+                  <span className="font-mono font-semibold text-foreground">{result.symbol}</span>
+                  <span>·</span><span>{result.lookbackDays}d lookback</span>
+                  <span>·</span><span>max {result.maxHoldingDays}d hold</span>
+                  {result.stopLossPct   && <><span>·</span><span className="text-rose-400">SL {result.stopLossPct}%</span></>}
+                  {result.takeProfitPct && <><span>·</span><span className="text-emerald-400">TP {result.takeProfitPct}%</span></>}
                 </div>
 
-                {/* Exit breakdown pills */}
-                <div className="flex flex-wrap gap-1.5 text-[10px]">
-                  <span className="rounded-full border border-rose-500/30 bg-rose-950/20 px-2 py-0.5 text-rose-300">
-                    SL exits: {result.stopLossCount}
-                  </span>
-                  <span className="rounded-full border border-emerald-500/30 bg-emerald-950/20 px-2 py-0.5 text-emerald-300">
-                    TP exits: {result.takeProfitCount}
-                  </span>
-                  <span className="rounded-full border border-muted/50 bg-muted/20 px-2 py-0.5 text-muted-foreground">
-                    Time exits: {result.timeExitCount}
-                  </span>
-                </div>
-
-                {/* Trade list toggle */}
-                <button
-                  className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
-                  onClick={() => setShowTrades(v => !v)}
-                >
-                  {showTrades
-                    ? <><ChevronUp className="h-3 w-3" /> Hide trade log</>
-                    : <><ChevronDown className="h-3 w-3" /> Show {result.trades.length} simulated trades</>
-                  }
-                </button>
-
-                {showTrades && (
-                  <div className="rounded-lg border overflow-hidden">
-                    <div className="grid grid-cols-6 gap-0 bg-muted/30 px-3 py-1.5 text-[10px] text-muted-foreground font-medium">
-                      <span>Entry Date</span>
-                      <span className="text-right">Entry ₹</span>
-                      <span>Exit Date</span>
-                      <span className="text-right">Exit ₹</span>
-                      <span className="text-right">Days</span>
-                      <span className="text-right">P&L %</span>
-                    </div>
-                    <div className="divide-y divide-border max-h-72 overflow-y-auto">
-                      {result.trades.slice().reverse().map((t, i) => (
-                        <div key={i} className="grid grid-cols-6 gap-0 px-3 py-1.5 text-[10px] hover:bg-muted/10">
-                          <span className="font-mono text-muted-foreground">{t.entryDate}</span>
-                          <span className="text-right font-mono">₹{t.entryPrice.toLocaleString("en-IN")}</span>
-                          <span className="font-mono text-muted-foreground">{t.exitDate}</span>
-                          <span className="text-right font-mono">₹{t.exitPrice.toLocaleString("en-IN")}</span>
-                          <span className="text-right text-muted-foreground">{t.holdingDays}d</span>
-                          <span className={`text-right font-semibold ${t.pnlPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                            {t.pnlPct >= 0 ? "+" : ""}{t.pnlPct}%
-                            <span className="ml-1 font-normal text-muted-foreground/60">
-                              {t.exitReason === "Stop Loss" ? "SL" : t.exitReason === "Take Profit" ? "TP" : "T"}
-                            </span>
-                          </span>
+                {result.totalTrades === 0 ? (
+                  <div className="rounded-lg border border-dashed p-6 text-center">
+                    <p className="text-sm text-muted-foreground">No trades triggered in this period</p>
+                    <p className="text-[11px] text-muted-foreground/60 mt-1">Try relaxing conditions or increasing the lookback window</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                      {[
+                        { label: "Total Trades", value: result.totalTrades, sub: `${result.wins}W / ${result.losses}L`, color: "text-foreground" },
+                        { label: "Win Rate", value: `${result.winRate}%`, sub: result.winRate >= 50 ? "Above avg" : "Below avg", color: result.winRate >= 50 ? "text-emerald-400" : "text-rose-400" },
+                        { label: "Avg P&L / Trade", value: `${result.avgPnlPct > 0 ? "+" : ""}${result.avgPnlPct}%`, sub: `Best: +${result.maxWinPct}% / Worst: ${result.maxLossPct}%`, color: result.avgPnlPct >= 0 ? "text-emerald-400" : "text-rose-400" },
+                        { label: "Total Return", value: `${result.totalPnlPct > 0 ? "+" : ""}${result.totalPnlPct}%`, sub: `Avg hold: ${result.avgHoldingDays}d`, color: result.totalPnlPct >= 0 ? "text-emerald-400" : "text-rose-400" },
+                      ].map(s => (
+                        <div key={s.label} className="rounded-lg border bg-card p-2.5">
+                          <p className="text-[10px] text-muted-foreground mb-0.5">{s.label}</p>
+                          <p className={`text-base font-bold ${s.color}`}>{s.value}</p>
+                          <p className="text-[10px] text-muted-foreground/70 truncate">{s.sub}</p>
                         </div>
                       ))}
                     </div>
+
+                    <div className="flex flex-wrap gap-1.5 text-[10px]">
+                      <span className="rounded-full border border-rose-500/30 bg-rose-950/20 px-2 py-0.5 text-rose-300">SL exits: {result.stopLossCount}</span>
+                      <span className="rounded-full border border-emerald-500/30 bg-emerald-950/20 px-2 py-0.5 text-emerald-300">TP exits: {result.takeProfitCount}</span>
+                      <span className="rounded-full border border-muted/50 bg-muted/20 px-2 py-0.5 text-muted-foreground">Time exits: {result.timeExitCount}</span>
+                    </div>
+
+                    <button
+                      className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+                      onClick={() => setShowTrades(v => !v)}
+                    >
+                      {showTrades
+                        ? <><ChevronUp className="h-3 w-3" /> Hide trade log</>
+                        : <><ChevronDown className="h-3 w-3" /> Show {result.trades.length} simulated trades</>
+                      }
+                    </button>
+
+                    {showTrades && (
+                      <div className="rounded-lg border overflow-hidden">
+                        <div className="grid grid-cols-6 gap-0 bg-muted/30 px-3 py-1.5 text-[10px] text-muted-foreground font-medium">
+                          <span>Entry Date</span>
+                          <span className="text-right">Entry ₹</span>
+                          <span>Exit Date</span>
+                          <span className="text-right">Exit ₹</span>
+                          <span className="text-right">Days</span>
+                          <span className="text-right">P&L %</span>
+                        </div>
+                        <div className="divide-y divide-border max-h-72 overflow-y-auto">
+                          {result.trades.slice().reverse().map((t, i) => (
+                            <div key={i} className="grid grid-cols-6 gap-0 px-3 py-1.5 text-[10px] hover:bg-muted/10">
+                              <span className="font-mono text-muted-foreground">{t.entryDate}</span>
+                              <span className="text-right font-mono">₹{t.entryPrice.toLocaleString("en-IN")}</span>
+                              <span className="font-mono text-muted-foreground">{t.exitDate}</span>
+                              <span className="text-right font-mono">₹{t.exitPrice.toLocaleString("en-IN")}</span>
+                              <span className="text-right text-muted-foreground">{t.holdingDays}d</span>
+                              <span className={`text-right font-semibold ${t.pnlPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                {t.pnlPct >= 0 ? "+" : ""}{t.pnlPct}%
+                                <span className="ml-1 font-normal text-muted-foreground/60">
+                                  {t.exitReason === "Stop Loss" ? "SL" : t.exitReason === "Take Profit" ? "TP" : "T"}
+                                </span>
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ── COMPARE MODE ── */}
+        {mode === "compare" && (
+          <>
+            {rules.length === 0 ? (
+              <div className="rounded-lg border border-dashed p-8 text-center">
+                <FlaskConical className="h-6 w-6 mx-auto mb-2 text-muted-foreground/40" />
+                <p className="text-sm text-muted-foreground">No saved rules to compare</p>
+                <p className="text-[11px] text-muted-foreground/60 mt-1">Create auto-trade rules first, then compare them here</p>
+              </div>
+            ) : (
+              <>
+                {/* Symbol row */}
+                <div className="space-y-1">
+                  <Label className="text-xs text-muted-foreground">Symbol to test all rules on</Label>
+                  <Input
+                    placeholder="RELIANCE"
+                    value={cmpSymbol}
+                    onChange={e => setCmpSymbol(e.target.value.toUpperCase())}
+                    className="h-8 text-xs font-mono max-w-48"
+                  />
+                </div>
+
+                {/* Shared config */}
+                <BacktestSharedConfig
+                  lookbackDays={cmpLookback} setLookbackDays={setCmpLookback}
+                  holdingDays={cmpHolding}   setHoldingDays={setCmpHolding}
+                  slPct={cmpSl}              setSlPct={setCmpSl}
+                  tpPct={cmpTp}              setTpPct={setCmpTp}
+                />
+
+                {/* Rule checkboxes */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs text-muted-foreground">Select rules to compare</Label>
+                    <div className="flex gap-2">
+                      <button className="text-[10px] text-violet-400 hover:text-violet-300" onClick={() => setSelectedRuleIds(new Set(rules.map(r => r.id)))}>All</button>
+                      <span className="text-[10px] text-muted-foreground/40">·</span>
+                      <button className="text-[10px] text-muted-foreground hover:text-foreground" onClick={() => setSelectedRuleIds(new Set())}>None</button>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border divide-y divide-border max-h-52 overflow-y-auto">
+                    {rules.map(r => {
+                      const checked = selectedRuleIds.has(r.id);
+                      const badges = conditionBadges(r.conditions as Record<string, any>);
+                      return (
+                        <label key={r.id} className={`flex items-start gap-3 px-3 py-2.5 cursor-pointer hover:bg-muted/10 transition-colors ${checked ? "bg-violet-950/20" : ""}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleRuleId(r.id)}
+                            className="mt-0.5 accent-violet-500"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-medium truncate">{r.name}</span>
+                              {r.symbol && <span className="text-[10px] font-mono text-muted-foreground">{r.symbol}</span>}
+                            </div>
+                            {badges.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {badges.map(b => (
+                                  <span key={b.label} className={`rounded-full border px-1.5 py-0 text-[9px] ${b.color}`}>{b.label}</span>
+                                ))}
+                                {(r.stopLossPct || r.takeProfitPct) && (
+                                  <>
+                                    {r.stopLossPct   && <span className="rounded-full border border-rose-700/30 bg-rose-950/30 px-1.5 py-0 text-[9px] text-rose-300">SL {r.stopLossPct}%</span>}
+                                    {r.takeProfitPct && <span className="rounded-full border border-emerald-700/30 bg-emerald-950/30 px-1.5 py-0 text-[9px] text-emerald-300">TP {r.takeProfitPct}%</span>}
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {selectedRuleIds.size > 0 && (
+                    <p className="text-[10px] text-muted-foreground">{selectedRuleIds.size} rule{selectedRuleIds.size > 1 ? "s" : ""} selected</p>
+                  )}
+                </div>
+
+                <Button
+                  className="w-full h-8 text-xs bg-violet-700 hover:bg-violet-600"
+                  onClick={() => compareMutation.mutate()}
+                  disabled={compareMutation.isPending || !cmpSymbol.trim() || selectedRuleIds.size === 0}
+                >
+                  {compareMutation.isPending
+                    ? <><RefreshCw className="h-3 w-3 mr-1.5 animate-spin" /> Comparing rules…</>
+                    : <><FlaskConical className="h-3 w-3 mr-1.5" /> Compare {selectedRuleIds.size > 0 ? selectedRuleIds.size : ""} Rule{selectedRuleIds.size !== 1 ? "s" : ""}{cmpSymbol.trim() ? ` on ${cmpSymbol.trim().toUpperCase()}` : ""}</>
+                  }
+                </Button>
+
+                {/* Compare results table */}
+                {compareResult && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex items-center gap-2 text-[10px] text-muted-foreground flex-wrap">
+                      <span className="font-mono font-semibold text-foreground">{compareResult.symbol}</span>
+                      <span>·</span><span>{compareResult.lookbackDays}d lookback</span>
+                      <span>·</span><span>max {compareResult.maxHoldingDays}d hold</span>
+                      <span>·</span><span>{compareResult.results.length} rules ranked</span>
+                    </div>
+
+                    {compareResult.results.length === 0 ? (
+                      <div className="rounded-lg border border-dashed p-6 text-center">
+                        <p className="text-sm text-muted-foreground">No results returned</p>
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border overflow-hidden">
+                        {/* Table header */}
+                        <div className="grid bg-muted/30 px-3 py-2 text-[10px] text-muted-foreground font-medium"
+                          style={{ gridTemplateColumns: "2rem 1fr 3.5rem 4.5rem 4.5rem 5rem 5rem" }}>
+                          <span>#</span>
+                          <span>Rule</span>
+                          <span className="text-center">Trades</span>
+                          <span className="text-right">Win Rate</span>
+                          <span className="text-right">Avg P&L</span>
+                          <span className="text-right">Total Ret.</span>
+                          <span className="text-right">Hold / SL-TP</span>
+                        </div>
+
+                        <div className="divide-y divide-border">
+                          {compareResult.results.map((r, idx) => {
+                            const medal = RANK_MEDALS[idx] ?? `${idx + 1}`;
+                            const isTop = idx === 0 && r.totalTrades > 0;
+                            const badges = conditionBadges(r.conditions as Record<string, any>);
+                            return (
+                              <div
+                                key={r.ruleId}
+                                className={`grid items-start px-3 py-2.5 hover:bg-muted/10 transition-colors ${isTop ? "bg-violet-950/10" : ""}`}
+                                style={{ gridTemplateColumns: "2rem 1fr 3.5rem 4.5rem 4.5rem 5rem 5rem" }}
+                              >
+                                {/* Rank */}
+                                <span className="text-base leading-none pt-0.5">{medal}</span>
+
+                                {/* Rule name + badges */}
+                                <div className="min-w-0">
+                                  <p className="text-xs font-medium truncate">{r.ruleName}</p>
+                                  <div className="flex flex-wrap gap-0.5 mt-0.5">
+                                    {badges.slice(0, 3).map(b => (
+                                      <span key={b.label} className={`rounded-full border px-1 text-[8px] ${b.color}`}>{b.label}</span>
+                                    ))}
+                                    {badges.length > 3 && <span className="text-[8px] text-muted-foreground">+{badges.length - 3}</span>}
+                                  </div>
+                                </div>
+
+                                {/* Trades */}
+                                <span className="text-center text-xs text-muted-foreground tabular-nums pt-0.5">
+                                  {r.totalTrades === 0 ? <span className="text-muted-foreground/40">—</span> : r.totalTrades}
+                                </span>
+
+                                {/* Win Rate */}
+                                <span className={`text-right text-xs font-medium tabular-nums pt-0.5 ${r.totalTrades === 0 ? "text-muted-foreground/40" : r.winRate >= 50 ? "text-emerald-400" : "text-rose-400"}`}>
+                                  {r.totalTrades === 0 ? "—" : `${r.winRate}%`}
+                                </span>
+
+                                {/* Avg P&L */}
+                                <span className={`text-right text-xs tabular-nums pt-0.5 ${r.totalTrades === 0 ? "text-muted-foreground/40" : r.avgPnlPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                  {r.totalTrades === 0 ? "—" : `${r.avgPnlPct > 0 ? "+" : ""}${r.avgPnlPct}%`}
+                                </span>
+
+                                {/* Total Return */}
+                                <span className={`text-right text-xs font-bold tabular-nums pt-0.5 ${r.totalTrades === 0 ? "text-muted-foreground/40" : r.totalPnlPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                  {r.totalTrades === 0 ? "—" : `${r.totalPnlPct > 0 ? "+" : ""}${r.totalPnlPct}%`}
+                                </span>
+
+                                {/* Hold / SL-TP */}
+                                <div className="text-right pt-0.5">
+                                  <span className="text-[10px] text-muted-foreground">{r.totalTrades > 0 ? `${r.avgHoldingDays}d` : "—"}</span>
+                                  <div className="flex justify-end gap-0.5 mt-0.5">
+                                    {r.stopLossPct   && <span className="rounded border border-rose-700/30 bg-rose-950/20 px-1 text-[8px] text-rose-300">SL{r.stopLossPct}%</span>}
+                                    {r.takeProfitPct && <span className="rounded border border-emerald-700/30 bg-emerald-950/20 px-1 text-[8px] text-emerald-300">TP{r.takeProfitPct}%</span>}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Summary footer */}
+                        <div className="bg-muted/10 px-3 py-2 text-[10px] text-muted-foreground border-t border-border">
+                          {(() => {
+                            const withTrades = compareResult.results.filter(r => r.totalTrades > 0);
+                            if (withTrades.length === 0) return "No rules triggered any trades in this period.";
+                            const best = withTrades[0];
+                            return `Best: ${best.ruleName} · ${best.totalPnlPct > 0 ? "+" : ""}${best.totalPnlPct}% total return, ${best.winRate}% win rate across ${best.totalTrades} trades.`;
+                          })()}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </>
             )}
-          </div>
+          </>
         )}
       </CardContent>
     </Card>
