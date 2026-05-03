@@ -8,6 +8,7 @@ import { logger } from "./logger.js";
 import { startAutoTradeScheduler, resetDailyTradeCounts } from "./autoTradeEngine.js";
 import { runVWAPScan } from "../routes/screener.js";
 import { checkWatchlistPullbacks } from "./watchlistAlertEngine.js";
+import { shoonyaLogin, getShoonyaStatus } from "./shoonya.js";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -282,4 +283,82 @@ export function stopScheduler(): void {
 
 export function getLastRefreshAt(): Date | null {
   return lastRefreshAt;
+}
+
+// ─── Broker auto-reconnect ────────────────────────────────────────────────────
+// Fires shoonyaLogin() at 9:00–9:04 AM IST every weekday when not connected.
+
+let brokerReconnectInterval: ReturnType<typeof setInterval> | null = null;
+let lastReconnectAttemptDate: string | null = null;
+
+/** Returns the next weekday 9:00 AM IST as a UTC Date object. */
+export function getNextAutoReconnectTime(): Date {
+  // IST = UTC + 5h30m
+  const IST = 5.5 * 60; // minutes
+  const nowUtcMs = Date.now();
+  const nowIst = new Date(nowUtcMs + IST * 60_000);
+
+  // Walk forward until we find a weekday
+  const candidate = new Date(nowIst);
+  // Set to 9:00 IST of the same day first
+  candidate.setUTCHours(9, 0, 0, 0);
+
+  // If we already passed 9:05 today (IST), advance to tomorrow
+  const istNowMins = nowIst.getUTCHours() * 60 + nowIst.getUTCMinutes();
+  if (istNowMins >= 9 * 60 + 5) {
+    candidate.setUTCDate(candidate.getUTCDate() + 1);
+  }
+
+  // Skip weekends (0=Sun, 6=Sat in IST date)
+  while (candidate.getUTCDay() === 0 || candidate.getUTCDay() === 6) {
+    candidate.setUTCDate(candidate.getUTCDate() + 1);
+  }
+
+  // Convert back to UTC: 9:00 IST = 3:30 UTC
+  return new Date(candidate.getTime() - IST * 60_000);
+}
+
+/** Returns a human-readable IST string for the next auto-reconnect. */
+export function getNextAutoReconnectIST(): string {
+  const utc = getNextAutoReconnectTime();
+  const ist = new Date(utc.getTime() + 5.5 * 60 * 60_000);
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const day = days[ist.getUTCDay()];
+  const hh = String(ist.getUTCHours()).padStart(2, "0");
+  const mm = String(ist.getUTCMinutes()).padStart(2, "0");
+  return `${day} ${hh}:${mm} IST`;
+}
+
+export function startBrokerAutoReconnect(): void {
+  if (brokerReconnectInterval) return;
+  logger.info("Broker auto-reconnect scheduler started (fires at 9:00 AM IST weekdays)");
+
+  brokerReconnectInterval = setInterval(async () => {
+    const status = getShoonyaStatus();
+    if (status.connected) return; // already connected, nothing to do
+
+    const ist = new Date(Date.now() + 5.5 * 60 * 60_000);
+    const day = ist.getUTCDay(); // 0=Sun, 6=Sat
+    if (day === 0 || day === 6) return; // weekend
+
+    const istMins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    const windowStart = 9 * 60;       // 9:00 AM IST
+    const windowEnd   = 9 * 60 + 5;  // 9:05 AM IST (5-min window)
+    if (istMins < windowStart || istMins >= windowEnd) return;
+
+    const todayStr = ist.toISOString().split("T")[0]!;
+    if (lastReconnectAttemptDate === todayStr) return; // already tried today
+
+    lastReconnectAttemptDate = todayStr;
+    logger.info({ istMins }, "Broker auto-reconnect: attempting login at market pre-open");
+
+    const result = await shoonyaLogin();
+    if (result.ok) {
+      logger.info("Broker auto-reconnect: login successful");
+      broadcastEvent({ type: "broker_connected", data: { timestamp: new Date().toISOString(), auto: true } });
+    } else {
+      logger.warn({ error: result.error }, "Broker auto-reconnect: login failed");
+      broadcastEvent({ type: "broker_connect_failed", data: { error: result.error, timestamp: new Date().toISOString(), auto: true } });
+    }
+  }, 60_000); // check every minute
 }

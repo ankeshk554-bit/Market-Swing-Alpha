@@ -4,6 +4,7 @@ import { appSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
 import { shoonyaLogin, getShoonyaStatus } from "../lib/shoonya.js";
+import { getNextAutoReconnectIST } from "../lib/scheduler.js";
 
 const router = Router();
 
@@ -58,7 +59,8 @@ router.get("/settings/shoonya", async (req, res) => {
     }
 
     const status = getShoonyaStatus();
-    res.json({ config, status });
+    const nextAutoReconnect = status.connected ? null : getNextAutoReconnectIST();
+    res.json({ config, status, nextAutoReconnect });
   } catch (err) {
     req.log.error({ err }, "Failed to fetch settings");
     res.status(500).json({ error: "Failed to fetch settings" });

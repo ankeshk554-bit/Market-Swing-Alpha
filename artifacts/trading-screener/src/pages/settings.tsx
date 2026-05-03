@@ -31,6 +31,7 @@ interface ShoonyaStatus {
 interface SettingsResponse {
   config: Record<string, CredConfig>;
   status: ShoonyaStatus;
+  nextAutoReconnect: string | null;
 }
 
 interface SaveResponse {
@@ -202,6 +203,7 @@ export default function Settings() {
   const config = data?.config ?? {};
   const allConfigured = FIELDS.every(f => config[f.key]?.source !== "none");
   const errInfo = classifyError(status?.error ?? null);
+  const nextAutoReconnect = data?.nextAutoReconnect ?? null;
 
   return (
     <div className="p-6 max-w-2xl mx-auto space-y-6">
@@ -275,6 +277,19 @@ export default function Settings() {
                   {errInfo.detail}
                 </AlertDescription>
               </Alert>
+
+              {/* Auto-reconnect schedule */}
+              {nextAutoReconnect && (
+                <div className="flex items-center gap-2 rounded-md border border-blue-500/20 bg-blue-500/10 px-3 py-2">
+                  <Clock className="h-3.5 w-3.5 text-blue-400 shrink-0" />
+                  <p className="text-xs text-blue-300">
+                    Auto-reconnect scheduled for{" "}
+                    <span className="font-semibold text-blue-200">{nextAutoReconnect}</span>
+                    {" "}— the app will log in automatically when markets open.
+                  </p>
+                </div>
+              )}
+
               {allConfigured && (
                 <Button
                   size="sm"
@@ -285,7 +300,7 @@ export default function Settings() {
                 >
                   {retry.isPending
                     ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Retrying…</>
-                    : <><RotateCcw className="h-3.5 w-3.5" /> Retry Connection</>
+                    : <><RotateCcw className="h-3.5 w-3.5" /> Retry Now</>
                   }
                 </Button>
               )}
