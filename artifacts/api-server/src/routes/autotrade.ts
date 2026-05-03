@@ -383,6 +383,106 @@ router.get("/autotrade/weekly-pnl", async (_req, res) => {
   }
 });
 
+// GET /api/autotrade/rule-performance — 30-day per-rule stats
+router.get("/autotrade/rule-performance", async (_req, res) => {
+  try {
+    const IST = 5.5 * 60 * 60 * 1000;
+    const nowIST = new Date(Date.now() + IST);
+    const cutoff30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+
+    const [rules, logs] = await Promise.all([
+      db.select().from(autoTradeRulesTable).orderBy(desc(autoTradeRulesTable.createdAt)),
+      db.select().from(autoTradeLogsTable)
+        .where(and(eq(autoTradeLogsTable.status, "ORDER_PLACED"), gte(autoTradeLogsTable.createdAt, cutoff30d)))
+        .orderBy(desc(autoTradeLogsTable.createdAt)),
+    ]);
+
+    // Group logs by ruleId
+    const logsByRule: Record<number, typeof logs> = {};
+    for (const log of logs) {
+      if (!logsByRule[log.ruleId]) logsByRule[log.ruleId] = [];
+      logsByRule[log.ruleId].push(log);
+    }
+
+    const ruleStats = rules.map(rule => {
+      const ruleLogs = logsByRule[rule.id] ?? [];
+
+      // Group by IST date string → by symbol → BUY/SELL
+      const dayMap: Record<string, Record<string, { buys: {qty:number;price:number}[]; sells: {qty:number;price:number}[] }>> = {};
+      const symbolSet = new Set<string>();
+
+      for (const log of ruleLogs) {
+        const logIST = new Date(log.createdAt.getTime() + IST);
+        const dateKey = logIST.toISOString().split("T")[0];
+        if (!dayMap[dateKey]) dayMap[dateKey] = {};
+        if (!dayMap[dateKey][log.symbol]) dayMap[dateKey][log.symbol] = { buys: [], sells: [] };
+        const price = log.price ?? 0;
+        const qty = log.quantity ?? 0;
+        symbolSet.add(log.symbol);
+        if (log.action === "BUY")  dayMap[dateKey][log.symbol].buys.push({ qty, price });
+        if (log.action === "SELL") dayMap[dateKey][log.symbol].sells.push({ qty, price });
+      }
+
+      // Per-day P&L calculation
+      let totalRealizedPnl = 0;
+      let winDays = 0;
+      let lossDays = 0;
+      let flatDays = 0;
+      let bestDayPnl = 0;
+      let worstDayPnl = 0;
+
+      for (const [, symMap] of Object.entries(dayMap)) {
+        let dayPnl = 0;
+        for (const [, sides] of Object.entries(symMap)) {
+          const totalBuyQty  = sides.buys.reduce((s,b) => s + b.qty, 0);
+          const totalSellQty = sides.sells.reduce((s,b) => s + b.qty, 0);
+          const avgBuy  = totalBuyQty  > 0 ? sides.buys.reduce((s,b)  => s + b.price * b.qty, 0) / totalBuyQty  : 0;
+          const avgSell = totalSellQty > 0 ? sides.sells.reduce((s,b) => s + b.price * b.qty, 0) / totalSellQty : 0;
+          const matchedQty = Math.min(totalBuyQty, totalSellQty);
+          if (matchedQty > 0 && avgBuy > 0 && avgSell > 0) {
+            dayPnl += (avgSell - avgBuy) * matchedQty;
+          }
+        }
+        totalRealizedPnl += dayPnl;
+        if (dayPnl > 0.01) winDays++;
+        else if (dayPnl < -0.01) lossDays++;
+        else flatDays++;
+        if (dayPnl > bestDayPnl) bestDayPnl = dayPnl;
+        if (dayPnl < worstDayPnl) worstDayPnl = dayPnl;
+      }
+
+      const activeDays = winDays + lossDays + flatDays;
+      const winRate = activeDays > 0 ? Math.round((winDays / (winDays + lossDays || 1)) * 100) : null;
+
+      return {
+        id: rule.id,
+        name: rule.name,
+        symbol: rule.symbol,
+        enabled: rule.enabled,
+        actionType: rule.action.type,
+        totalTriggers: ruleLogs.length,
+        activeDays,
+        winDays,
+        lossDays,
+        flatDays,
+        winRate,
+        totalRealizedPnl: parseFloat(totalRealizedPnl.toFixed(2)),
+        avgPnlPerDay: activeDays > 0 ? parseFloat((totalRealizedPnl / activeDays).toFixed(2)) : 0,
+        bestDayPnl: parseFloat(bestDayPnl.toFixed(2)),
+        worstDayPnl: parseFloat(worstDayPnl.toFixed(2)),
+        symbols: [...symbolSet],
+        lastTriggeredAt: rule.lastTriggeredAt ? rule.lastTriggeredAt.toISOString() : null,
+      };
+    });
+
+    const _ = nowIST; // suppress unused warning
+    res.json({ rules: ruleStats, generatedAt: new Date().toISOString() });
+  } catch (err: any) {
+    logger.error({ err }, "rule-performance route error");
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /api/autotrade/check-now — manually fire a scheduler check cycle
 router.post("/autotrade/check-now", async (req, res) => {
   try {

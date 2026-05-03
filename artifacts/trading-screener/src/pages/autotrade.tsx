@@ -104,6 +104,26 @@ interface WeeklyPnlDay {
   symbols: string[];
 }
 
+interface RulePerf {
+  id: number;
+  name: string;
+  symbol: string | null;
+  enabled: boolean;
+  actionType: "BUY" | "SELL" | "ALERT_ONLY";
+  totalTriggers: number;
+  activeDays: number;
+  winDays: number;
+  lossDays: number;
+  flatDays: number;
+  winRate: number | null;
+  totalRealizedPnl: number;
+  avgPnlPerDay: number;
+  bestDayPnl: number;
+  worstDayPnl: number;
+  symbols: string[];
+  lastTriggeredAt: string | null;
+}
+
 interface SchedulerStatus {
   running: boolean;
   lastCheckAt: string | null;
@@ -289,6 +309,149 @@ function WeeklyPnlChart({ days, isLoading }: { days: WeeklyPnlDay[] | undefined;
                   {d.orderCount === 0 ? "—" : `${d.totalPnl >= 0 ? "+" : ""}₹${Math.abs(d.totalPnl) >= 1000 ? `${(d.totalPnl/1000).toFixed(1)}k` : d.totalPnl.toFixed(0)}`}
                 </span>
                 <span className={`text-[10px] ${d.isToday ? "text-foreground font-semibold" : "text-muted-foreground"}`}>{d.label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Rule Performance Table ───────────────────────────────────────────────────
+
+function WinRateBadge({ rate }: { rate: number | null }) {
+  if (rate === null) return <span className="text-muted-foreground text-xs">—</span>;
+  const color = rate >= 60 ? "text-emerald-400" : rate >= 40 ? "text-amber-400" : "text-rose-400";
+  return <span className={`font-bold tabular-nums text-sm ${color}`}>{rate}%</span>;
+}
+
+function PnlCell({ v, dash = false }: { v: number; dash?: boolean }) {
+  if (dash && v === 0) return <span className="text-muted-foreground text-xs">—</span>;
+  const color = v > 0 ? "text-emerald-400" : v < 0 ? "text-rose-400" : "text-muted-foreground";
+  return (
+    <span className={`tabular-nums text-xs font-medium ${color}`}>
+      {v >= 0 ? "+" : ""}₹{Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : v.toFixed(0)}
+    </span>
+  );
+}
+
+function RulePerformanceTable({ rules, isLoading }: { rules: RulePerf[] | undefined; isLoading: boolean }) {
+  const [expanded, setExpanded] = useState<number | null>(null);
+  const hasRules = rules && rules.length > 0;
+  const hasActivity = rules && rules.some(r => r.totalTriggers > 0);
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="h-4 w-4 text-primary" />
+            <CardTitle className="text-base">Rule Performance</CardTitle>
+            <span className="text-xs text-muted-foreground ml-1">Last 30 days</span>
+          </div>
+          {hasRules && (
+            <Badge variant="outline" className="text-xs">{rules.length} rule{rules.length !== 1 ? "s" : ""}</Badge>
+          )}
+        </div>
+        <CardDescription className="text-xs">
+          Win rate, realized P&L, and trigger count per auto-trade rule
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="pt-0">
+        {isLoading ? (
+          <div className="space-y-2">
+            {[1, 2, 3].map(i => <Skeleton key={i} className="h-12 w-full rounded-md" />)}
+          </div>
+        ) : !hasRules ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-10 text-muted-foreground">
+            <Zap className="h-8 w-8 opacity-25" />
+            <p className="text-xs">No rules yet — create your first rule to track performance</p>
+          </div>
+        ) : (
+          <div className="rounded-md border border-border/50 overflow-hidden">
+            {/* Header row */}
+            <div className="grid grid-cols-[minmax(0,1fr)_64px_72px_80px_80px_80px] gap-x-3 px-3 py-2 text-[10px] text-muted-foreground font-medium uppercase tracking-wide bg-muted/20 border-b border-border/40">
+              <span>Rule</span>
+              <span className="text-right">Triggers</span>
+              <span className="text-right">Win Rate</span>
+              <span className="text-right">Avg/Day</span>
+              <span className="text-right">Best Day</span>
+              <span className="text-right">Total P&L</span>
+            </div>
+            {/* Rule rows */}
+            {rules.map((rule, idx) => (
+              <div key={rule.id} className={idx < rules.length - 1 ? "border-b border-border/30" : ""}>
+                <button
+                  onClick={() => setExpanded(expanded === rule.id ? null : rule.id)}
+                  className="w-full grid grid-cols-[minmax(0,1fr)_64px_72px_80px_80px_80px] gap-x-3 px-3 py-2.5 text-left hover:bg-muted/20 transition-colors items-center"
+                >
+                  {/* Rule name + badges */}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className={`h-2 w-2 rounded-full shrink-0 ${rule.enabled ? "bg-emerald-400" : "bg-muted-foreground/40"}`} />
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium truncate">{rule.name}</p>
+                      <p className="text-[10px] text-muted-foreground truncate">
+                        {rule.symbol ?? "Any symbol"} · {rule.actionType}
+                        {rule.totalTriggers === 0 && <span className="ml-1 italic">no triggers yet</span>}
+                      </p>
+                    </div>
+                  </div>
+                  {/* Triggers */}
+                  <span className="text-right text-xs tabular-nums">{rule.totalTriggers}</span>
+                  {/* Win rate */}
+                  <div className="text-right"><WinRateBadge rate={rule.winRate} /></div>
+                  {/* Avg P&L/day */}
+                  <div className="text-right"><PnlCell v={rule.avgPnlPerDay} dash /></div>
+                  {/* Best day */}
+                  <div className="text-right"><PnlCell v={rule.bestDayPnl} dash /></div>
+                  {/* Total P&L */}
+                  <div className="text-right"><PnlCell v={rule.totalRealizedPnl} dash /></div>
+                </button>
+
+                {/* Expanded detail panel */}
+                {expanded === rule.id && (
+                  <div className="bg-muted/10 border-t border-border/30 px-4 py-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <p className="text-[10px] text-muted-foreground mb-0.5">Active Days</p>
+                      <p className="text-sm font-semibold">{rule.activeDays}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted-foreground mb-0.5">Win / Loss / Flat</p>
+                      <p className="text-sm font-semibold">
+                        <span className="text-emerald-400">{rule.winDays}W</span>
+                        {" · "}
+                        <span className="text-rose-400">{rule.lossDays}L</span>
+                        {" · "}
+                        <span className="text-muted-foreground">{rule.flatDays}F</span>
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted-foreground mb-0.5">Worst Day</p>
+                      <PnlCell v={rule.worstDayPnl} dash />
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted-foreground mb-0.5">Symbols Traded</p>
+                      <p className="text-xs text-muted-foreground">
+                        {rule.symbols.length > 0 ? rule.symbols.join(", ") : "—"}
+                      </p>
+                    </div>
+                    {rule.lastTriggeredAt && (
+                      <div className="col-span-2 sm:col-span-4">
+                        <p className="text-[10px] text-muted-foreground">
+                          Last triggered: {new Date(rule.lastTriggeredAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST
+                        </p>
+                      </div>
+                    )}
+                    {!hasActivity && (
+                      <div className="col-span-2 sm:col-span-4">
+                        <p className="text-[10px] text-muted-foreground italic">
+                          No orders placed by this rule in the last 30 days — P&L data will appear after the first trigger
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -1020,6 +1183,17 @@ export default function AutoTrade() {
     staleTime: 5 * 60 * 1000,
   });
 
+  const { data: perfData, isLoading: perfLoading } = useQuery<{ rules: RulePerf[] }>({
+    queryKey: ["autotrade-rule-performance"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/autotrade/rule-performance`);
+      if (!r.ok) throw new Error("Failed");
+      return r.json();
+    },
+    refetchInterval: 15 * 60 * 1000,
+    staleTime: 5 * 60 * 1000,
+  });
+
   const checkNowMutation = useMutation({
     mutationFn: async () => {
       const r = await fetch(`${BASE}/api/autotrade/check-now`, { method: "POST" });
@@ -1140,6 +1314,9 @@ export default function AutoTrade() {
           </Card>
         ))}
       </div>
+
+      {/* Rule performance breakdown */}
+      <RulePerformanceTable rules={perfData?.rules} isLoading={perfLoading} />
 
       {/* Weekly P&L trend chart */}
       <WeeklyPnlChart days={weeklyData?.days} isLoading={weeklyLoading} />
