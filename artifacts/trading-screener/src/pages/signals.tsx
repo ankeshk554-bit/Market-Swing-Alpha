@@ -12,6 +12,7 @@ import { SignalStrengthBadge } from "@/components/signal-strength-badge";
 import { Target, ShieldAlert, ArrowRight } from "lucide-react";
 import type { ListSignalsType } from "@workspace/api-client-react/src/generated/api.schemas";
 import { MarketRegimeBanner, useRegime } from "@/components/market-regime-banner";
+import { BreakoutScanner } from "@/components/breakout-scanner";
 
 export default function Signals() {
   const [type, setType] = useState<ListSignalsType>("ALL");
@@ -73,6 +74,9 @@ export default function Signals() {
           </Select>
         </div>
       </div>
+
+      {/* Breakout Scanner */}
+      <BreakoutScanner />
 
       {/* Market Regime Banner */}
       <MarketRegimeBanner

@@ -17,6 +17,7 @@ import searchRouter from "./search.js";
 import settingsRouter from "./settings.js";
 import autotradeRouter from "./autotrade.js";
 import optionsRouter from "./options.js";
+import breakoutsRouter from "./breakouts.js";
 
 const router: IRouter = Router();
 
@@ -38,5 +39,6 @@ router.use(searchRouter);
 router.use(settingsRouter);
 router.use(autotradeRouter);
 router.use(optionsRouter);
+router.use(breakoutsRouter);
 
 export default router;
