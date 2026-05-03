@@ -85,8 +85,7 @@ export async function fetchNewsForSymbol(nseSymbol: string, limit = 15): Promise
     };
 
     const relevant = merged.filter(isRelevant);
-    // If relevance filter is too aggressive (< 3 results), fall back to all merged
-    const finalList = relevant.length >= 2 ? relevant : merged;
+    const finalList = relevant.length > 0 ? relevant : [];
 
     const articles: NewsArticle[] = finalList.slice(0, limit).map((item: any) => {
       const sentiment = scoreHeadline(item.title ?? "");
