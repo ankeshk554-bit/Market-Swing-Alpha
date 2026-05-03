@@ -100,6 +100,48 @@ function computeEMA(prices: number[], period: number): (number | null)[] {
   return result;
 }
 
+// ─── Support & Resistance pivot detection ─────────────────────────────────────
+interface SRLevel { price: number; type: "support" | "resistance"; strength: number }
+
+function detectSRLevels(
+  bars: Array<{ high: number; low: number; close: number }>,
+  lookback = 3,
+  clusterPct = 0.008,
+  maxLevels = 6,
+): SRLevel[] {
+  const pivotHighs: number[] = [];
+  const pivotLows:  number[] = [];
+
+  for (let i = lookback; i < bars.length - lookback; i++) {
+    const hi = bars[i].high; const lo = bars[i].low;
+    let isHigh = true, isLow = true;
+    for (let j = 1; j <= lookback; j++) {
+      if (bars[i - j].high >= hi || bars[i + j].high >= hi) isHigh = false;
+      if (bars[i - j].low  <= lo || bars[i + j].low  <= lo) isLow  = false;
+    }
+    if (isHigh) pivotHighs.push(hi);
+    if (isLow)  pivotLows.push(lo);
+  }
+
+  function cluster(prices: number[]): Array<{ price: number; count: number }> {
+    const sorted = [...prices].sort((a, b) => a - b);
+    const groups: Array<{ sum: number; count: number }> = [];
+    for (const p of sorted) {
+      const g = groups.find(g => Math.abs(g.sum / g.count - p) / p < clusterPct);
+      if (g) { g.sum += p; g.count++; }
+      else    groups.push({ sum: p, count: 1 });
+    }
+    return groups.map(g => ({ price: parseFloat((g.sum / g.count).toFixed(2)), count: g.count }));
+  }
+
+  const resistances = cluster(pivotHighs).map(c => ({ price: c.price, type: "resistance" as const, strength: c.count }));
+  const supports    = cluster(pivotLows).map(c  => ({ price: c.price, type: "support"    as const, strength: c.count }));
+
+  return [...resistances, ...supports]
+    .sort((a, b) => b.strength - a.strength)
+    .slice(0, maxLevels);
+}
+
 // ─── Custom candlestick SVG renderer (recharts <Customized>) ──────────────────
 function CandlestickLayer(props: any) {
   const { xAxisMap, yAxisMap, data } = props;
@@ -195,6 +237,7 @@ function QuickStockView({ symbol, quick }: {
   const [showQEma20, setShowQEma20] = useState(true);
   const [showQEma50, setShowQEma50] = useState(true);
   const [showQEma200, setShowQEma200] = useState(false);
+  const [showQSR, setShowQSR] = useState(true);
 
   const closes = quick.history.map(d => d.close);
   const ema20vals  = computeEMA(closes, 20);
@@ -211,6 +254,7 @@ function QuickStockView({ symbol, quick }: {
   }));
   const minLow = chartData.length ? Math.min(...chartData.map(d => d.low)) * 0.98 : 0;
   const maxHigh = chartData.length ? Math.max(...chartData.map(d => d.high)) * 1.02 : 0;
+  const qSrLevels = useMemo(() => detectSRLevels(chartData), [chartData]);
 
   const ind = quick.indicators;
 
@@ -322,6 +366,9 @@ function QuickStockView({ symbol, quick }: {
                   className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showQEma50 ? "bg-blue-500/20 text-blue-400 border-blue-500/40" : "text-muted-foreground border-border"}`}>EMA50</button>
                 <button onClick={() => setShowQEma200(v => !v)}
                   className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showQEma200 ? "bg-rose-500/20 text-rose-400 border-rose-500/40" : "text-muted-foreground border-border"}`}>EMA200</button>
+                <span className="text-muted-foreground/30 mx-0.5">|</span>
+                <button onClick={() => setShowQSR(v => !v)}
+                  className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showQSR ? "bg-slate-500/20 text-slate-300 border-slate-500/40" : "text-muted-foreground border-border"}`}>S/R</button>
               </div>
             </div>
           </CardHeader>
@@ -343,6 +390,15 @@ function QuickStockView({ symbol, quick }: {
                 {showQEma20  && <Line type="monotone" dataKey="ema20"  stroke="#eab308" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
                 {showQEma50  && <Line type="monotone" dataKey="ema50"  stroke="#3b82f6" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
                 {showQEma200 && <Line type="monotone" dataKey="ema200" stroke="#f43f5e" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
+                {/* S/R levels */}
+                {showQSR && qSrLevels.map((lvl, i) => (
+                  <ReferenceLine key={i} y={lvl.price}
+                    stroke={lvl.type === "resistance" ? "rgba(248,113,113,0.65)" : "rgba(74,222,128,0.65)"}
+                    strokeWidth={lvl.strength > 1 ? 1.5 : 1}
+                    strokeDasharray={lvl.strength > 1 ? "none" : "4 3"}
+                    label={{ value: `${lvl.type === "resistance" ? "R" : "S"} ₹${lvl.price.toFixed(0)}`, position: "insideTopRight", fill: lvl.type === "resistance" ? "#f87171" : "#4ade80", fontSize: 9 }}
+                  />
+                ))}
               </ComposedChart>
             </ResponsiveContainer>
             {/* Volume sub-chart */}
@@ -594,6 +650,7 @@ export default function StockDetail() {
   const [showEma20, setShowEma20] = useState(true);
   const [showEma50, setShowEma50] = useState(true);
   const [showEma200, setShowEma200] = useState(false);
+  const [showSR, setShowSR] = useState(true);
   const [orderOpen, setOrderOpen] = useState(false);
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
 
@@ -684,8 +741,9 @@ export default function StockDetail() {
     });
   }, [data, ofData]);
 
-  const minLow = useMemo(() => chartData.length ? Math.min(...chartData.map(d => d.low)) * 0.98 : 0, [chartData]);
+  const minLow  = useMemo(() => chartData.length ? Math.min(...chartData.map(d => d.low))  * 0.98 : 0, [chartData]);
   const maxHigh = useMemo(() => chartData.length ? Math.max(...chartData.map(d => d.high)) * 1.02 : 0, [chartData]);
+  const srLevels = useMemo(() => detectSRLevels(chartData), [chartData]);
 
   // Volume profile sorted low→high for chart display
   const volProfileData = useMemo(() =>
@@ -847,6 +905,10 @@ export default function StockDetail() {
                       onClick={() => setShowBands(v => !v)}
                       className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showBands ? "bg-purple-500/10 text-purple-300 border-purple-500/30" : "text-muted-foreground border-border"}`}
                     >±σ</button>
+                    <span className="text-muted-foreground/30 mx-0.5">|</span>
+                    <button onClick={() => setShowSR(v => !v)}
+                      className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showSR ? "bg-slate-500/20 text-slate-300 border-slate-500/40" : "text-muted-foreground border-border"}`}
+                    >S/R</button>
                   </div>
                 </div>
                 <div className="flex gap-2">
@@ -865,6 +927,7 @@ export default function StockDetail() {
                 {showAvwapPL && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-orange-500"></span>AVWAP (Period Low)</span>}
                 {showAvwapSL && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-cyan-500"></span>AVWAP (Swing Low)</span>}
                 {showBands && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 border-t border-dashed border-purple-500/50"></span>VWAP ±1σ / ±2σ</span>}
+                {showSR && <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-emerald-500/60"></span><span className="inline-block w-3 h-0.5 bg-rose-500/60"></span>S/R Levels</span>}
               </div>
             </CardHeader>
             <CardContent className="pt-4">
@@ -912,6 +975,21 @@ export default function StockDetail() {
                     {showAvwapSL && (
                       <Line type="monotone" dataKey="avwapSwingLow" stroke="#22d3ee" dot={false} strokeWidth={1.5} strokeDasharray="6 3" activeDot={false} connectNulls={false} />
                     )}
+
+                    {/* S/R levels */}
+                    {showSR && srLevels.map((lvl, i) => (
+                      <ReferenceLine key={`sr-${i}`} y={lvl.price}
+                        stroke={lvl.type === "resistance" ? "rgba(248,113,113,0.65)" : "rgba(74,222,128,0.65)"}
+                        strokeWidth={lvl.strength > 1 ? 1.5 : 1}
+                        strokeDasharray={lvl.strength > 1 ? "none" : "4 3"}
+                        label={{
+                          value: `${lvl.type === "resistance" ? "R" : "S"} ₹${lvl.price.toFixed(0)}${lvl.strength > 1 ? ` (×${lvl.strength})` : ""}`,
+                          position: lvl.type === "resistance" ? "insideTopRight" : "insideBottomRight",
+                          fill: lvl.type === "resistance" ? "#f87171" : "#4ade80",
+                          fontSize: 9,
+                        }}
+                      />
+                    ))}
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
