@@ -501,4 +501,101 @@ router.post("/autotrade/check-now", async (req, res) => {
   }
 });
 
+// GET /api/autotrade/export-csv?days=30 — download trade journal as CSV
+router.get("/autotrade/export-csv", async (req, res) => {
+  try {
+    const days = Math.min(Math.max(parseInt(String(req.query.days ?? "30"), 10) || 30, 1), 365);
+    const IST = 5.5 * 60 * 60 * 1000;
+    const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+    const logs = await db
+      .select()
+      .from(autoTradeLogsTable)
+      .where(and(eq(autoTradeLogsTable.status, "ORDER_PLACED"), gte(autoTradeLogsTable.createdAt, cutoff)))
+      .orderBy(desc(autoTradeLogsTable.createdAt));
+
+    // Build per-(dateKey, symbol) running avg-buy tracker for P&L attribution
+    // Process oldest-first so BUYs precede SELLs
+    const chronological = [...logs].reverse();
+
+    // avgBuy[dateKey][symbol] = { totalQty, totalCost }
+    const avgBuy: Record<string, Record<string, { totalQty: number; totalCost: number }>> = {};
+
+    type Row = {
+      dateIST: string; timeIST: string; ruleName: string; symbol: string;
+      action: string; qty: number; fillPrice: number; orderValue: number;
+      realizedPnl: string; orderId: string; error: string;
+    };
+
+    const rows: Row[] = [];
+
+    for (const log of chronological) {
+      const logIST = new Date(log.createdAt.getTime() + IST);
+      const dateKey = logIST.toISOString().split("T")[0];
+      const timeIST = logIST.toISOString().split("T")[1].slice(0, 8);
+      const price = log.price ?? 0;
+      const qty = log.quantity ?? 0;
+      const orderValue = parseFloat((price * qty).toFixed(2));
+
+      if (!avgBuy[dateKey]) avgBuy[dateKey] = {};
+      if (!avgBuy[dateKey][log.symbol]) avgBuy[dateKey][log.symbol] = { totalQty: 0, totalCost: 0 };
+
+      let realizedPnl = "";
+
+      if (log.action === "BUY") {
+        avgBuy[dateKey][log.symbol].totalQty += qty;
+        avgBuy[dateKey][log.symbol].totalCost += price * qty;
+        realizedPnl = "";
+      } else if (log.action === "SELL") {
+        const bucket = avgBuy[dateKey][log.symbol];
+        if (bucket.totalQty > 0 && price > 0) {
+          const avgEntry = bucket.totalCost / bucket.totalQty;
+          const pnl = (price - avgEntry) * Math.min(qty, bucket.totalQty);
+          realizedPnl = pnl.toFixed(2);
+          // Reduce the buy bucket
+          const usedQty = Math.min(qty, bucket.totalQty);
+          bucket.totalCost -= avgEntry * usedQty;
+          bucket.totalQty  -= usedQty;
+        }
+      }
+
+      rows.push({
+        dateIST: dateKey,
+        timeIST,
+        ruleName: log.ruleName,
+        symbol: log.symbol,
+        action: log.action,
+        qty,
+        fillPrice: price,
+        orderValue,
+        realizedPnl,
+        orderId: log.orderId ?? "",
+        error: log.error ?? "",
+      });
+    }
+
+    // Reverse back to newest-first for the export
+    rows.reverse();
+
+    const escape = (v: string | number) => {
+      const s = String(v);
+      return s.includes(",") || s.includes('"') || s.includes("\n") ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+
+    const header = ["Date (IST)", "Time (IST)", "Rule", "Symbol", "Action", "Qty", "Fill Price (INR)", "Order Value (INR)", "Realized P&L (INR)", "Order ID", "Error"].join(",");
+    const body = rows.map(r =>
+      [r.dateIST, r.timeIST, r.ruleName, r.symbol, r.action, r.qty, r.fillPrice, r.orderValue, r.realizedPnl, r.orderId, r.error]
+        .map(escape).join(",")
+    ).join("\n");
+
+    const filename = `autotrade_journal_${new Date().toISOString().split("T")[0]}_${days}d.csv`;
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.send("\uFEFF" + header + "\n" + body); // BOM for Excel UTF-8 compatibility
+  } catch (err: any) {
+    logger.error({ err }, "export-csv route error");
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;

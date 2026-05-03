@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import {
   Zap, Plus, Trash2, Play, CheckCircle2, XCircle, AlertTriangle,
   Clock, BarChart3, Activity, RefreshCw, Info, Timer, Cpu,
-  Bell, BellOff, BellRing, TrendingUp, TrendingDown,
+  Bell, BellOff, BellRing, TrendingUp, TrendingDown, Download,
 } from "lucide-react";
 import { useNotificationPermission } from "@/hooks/use-notification-permission";
 import {
@@ -1281,18 +1281,60 @@ export default function AutoTrade() {
     return d.toDateString() === now.toDateString();
   }).length;
 
+  const [exporting, setExporting] = useState(false);
+  const handleExportCsv = async (days: number) => {
+    setExporting(true);
+    try {
+      const r = await fetch(`${BASE}/api/autotrade/export-csv?days=${days}`);
+      if (!r.ok) throw new Error("Export failed");
+      const blob = await r.blob();
+      const disposition = r.headers.get("Content-Disposition") ?? "";
+      const match = disposition.match(/filename="([^"]+)"/);
+      const filename = match ? match[1] : `autotrade_journal_${days}d.csv`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${filename}`);
+    } catch {
+      toast.error("Export failed — no orders to download");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h1 className="text-3xl font-bold tracking-tight flex items-center gap-2">
             <Zap className="h-7 w-7 text-amber-400" /> Auto Trade
           </h1>
           <p className="text-muted-foreground mt-1">Configure rules that automatically place orders when conditions are met</p>
         </div>
-        <Button onClick={() => setShowAddDialog(true)} className="bg-emerald-600 hover:bg-emerald-500">
-          <Plus className="h-4 w-4 mr-1" /> New Rule
-        </Button>
+        <div className="flex items-center gap-2">
+          <div className="flex items-center rounded-md border border-border/60 overflow-hidden text-xs">
+            <span className="px-2.5 py-1.5 text-muted-foreground bg-muted/30 border-r border-border/40 flex items-center gap-1.5">
+              <Download className="h-3.5 w-3.5" />
+              Export
+            </span>
+            {([30, 90] as const).map(d => (
+              <button
+                key={d}
+                disabled={exporting}
+                onClick={() => handleExportCsv(d)}
+                className="px-2.5 py-1.5 hover:bg-muted/40 transition-colors border-r border-border/40 last:border-r-0 disabled:opacity-50 tabular-nums"
+              >
+                {d}d
+              </button>
+            ))}
+          </div>
+          <Button onClick={() => setShowAddDialog(true)} className="bg-emerald-600 hover:bg-emerald-500">
+            <Plus className="h-4 w-4 mr-1" /> New Rule
+          </Button>
+        </div>
       </div>
 
       {/* Status bar */}
