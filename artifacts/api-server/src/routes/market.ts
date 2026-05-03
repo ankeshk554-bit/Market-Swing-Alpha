@@ -133,10 +133,10 @@ router.get("/market/sectors", async (req, res) => {
   res.json({ sectors, asOf: new Date().toISOString() });
 });
 
-// GET /api/market/regime  — Nifty 50 vs 20EMA regime check
+// GET /api/market/regime  — Nifty 50 EMA50/200 golden-cross / death-cross regime
 router.get("/market/regime", async (_req, res) => {
   try {
-    const bars = await fetchHistoricalBars("^NSEI", "3mo");
+    const bars = await fetchHistoricalBars("^NSEI", "1y");
     if (!bars.length) {
       res.json({ ok: false, error: "No Nifty 50 data" });
       return;
@@ -144,43 +144,98 @@ router.get("/market/regime", async (_req, res) => {
     const closes: number[] = bars.map((b: { close: number }) => b.close);
     const price = closes[closes.length - 1];
 
-    // EMA-20
-    const period = 20;
-    const k = 2 / (period + 1);
-    let ema = closes.slice(0, period).reduce((a: number, b: number) => a + b, 0) / period;
-    for (let i = period; i < closes.length; i++) {
-      ema = closes[i] * k + ema * (1 - k);
+    // Helper: compute final EMA value
+    function computeEma(data: number[], period: number): number {
+      if (data.length < period) return data[data.length - 1];
+      const k = 2 / (period + 1);
+      let ema = data.slice(0, period).reduce((a: number, b: number) => a + b, 0) / period;
+      for (let i = period; i < data.length; i++) ema = data[i] * k + ema * (1 - k);
+      return ema;
     }
-    const aboveEma20 = price > ema;
-    const changePct = bars.length >= 2
+
+    // Helper: compute full EMA series (returns values from index=period onwards)
+    function computeEmaSeries(data: number[], period: number): number[] {
+      if (data.length < period) return [];
+      const k = 2 / (period + 1);
+      const series: number[] = [];
+      let ema = data.slice(0, period).reduce((a: number, b: number) => a + b, 0) / period;
+      for (let i = period; i < data.length; i++) {
+        ema = data[i] * k + ema * (1 - k);
+        series.push(ema);
+      }
+      return series;
+    }
+
+    const ema20  = computeEma(closes, 20);
+    const ema50  = computeEma(closes, 50);
+    const ema200 = computeEma(closes, 200);
+
+    const aboveEma20  = price > ema20;
+    const aboveEma50  = price > ema50;
+    const aboveEma200 = price > ema200;
+    const goldenCross = ema50 > ema200;   // EMA50 above EMA200
+
+    // EMA50 slope over last 5 sessions
+    const ema50Series = computeEmaSeries(closes, 50);
+    const ema50Slope  = ema50Series.length >= 6
+      ? parseFloat(((ema50Series[ema50Series.length - 1] - ema50Series[ema50Series.length - 6]) / ema50Series[ema50Series.length - 6] * 100).toFixed(3))
+      : 0;
+
+    // 4-state regime classification
+    type Regime = "BULL" | "CAUTION" | "BEAR" | "RECOVERY";
+    let regime: Regime;
+    if      ( aboveEma200 &&  goldenCross) regime = "BULL";
+    else if ( aboveEma200 && !goldenCross) regime = "CAUTION";
+    else if (!aboveEma200 && !goldenCross) regime = "BEAR";
+    else                                   regime = "RECOVERY";
+
+    // 52-week stats
+    const high52w = parseFloat(Math.max(...closes).toFixed(2));
+    const low52w  = parseFloat(Math.min(...closes).toFixed(2));
+    const range52w = high52w - low52w;
+    const positionIn52w = range52w > 0 ? parseFloat(((price - low52w) / range52w * 100).toFixed(1)) : 50;
+
+    // Day & week change
+    const changePct    = bars.length >= 2
       ? parseFloat(((price - bars[bars.length - 2].close) / bars[bars.length - 2].close * 100).toFixed(2))
       : 0;
-    const distancePct = parseFloat(((price - ema) / ema * 100).toFixed(2));
+    const weekAgoPx    = closes.length >= 6 ? closes[closes.length - 6] : closes[0];
+    const weekChangePct = parseFloat(((price - weekAgoPx) / weekAgoPx * 100).toFixed(2));
 
-    // 5-day trend of EMA slope
-    const emaValues: number[] = [];
-    let runEma = closes.slice(0, period).reduce((a: number, b: number) => a + b, 0) / period;
-    for (let i = period; i < closes.length; i++) {
-      runEma = closes[i] * k + runEma * (1 - k);
-      emaValues.push(runEma);
-    }
-    const emaSlope = emaValues.length >= 5
-      ? ((emaValues[emaValues.length - 1] - emaValues[emaValues.length - 5]) / emaValues[emaValues.length - 5] * 100)
-      : 0;
+    // Sparkline: last 30 closes
+    const sparkline = bars.slice(-30).map((b: { date: Date | string; close: number }) => ({
+      date:  typeof b.date === "string" ? b.date : (b.date as Date).toISOString().split("T")[0],
+      close: parseFloat(b.close.toFixed(2)),
+    }));
+
+    const adviceMap: Record<Regime, string> = {
+      BULL:     "Nifty in confirmed uptrend — EMA50 above EMA200 (Golden Cross). Safe to take long swings. Prefer Score ≥ 3 VWAP entries.",
+      CAUTION:  "Price above EMA200 but EMA50 still below (Death Cross active). Trade smaller. Only take the strongest setups (Score ≥ 4).",
+      BEAR:     "Nifty below EMA200 with EMA50 also below (Death Cross). Avoid new longs. Reduce size. Wait for Nifty to reclaim EMA200.",
+      RECOVERY: "Nifty below EMA200 but EMA50 still above — transitional. Be selective. Trade only Score ≥ 4 setups with MTF alignment.",
+    };
 
     res.json({
-      ok: true,
-      price: parseFloat(price.toFixed(2)),
-      ema20: parseFloat(ema.toFixed(2)),
+      ok:           true,
+      price:        parseFloat(price.toFixed(2)),
+      ema20:        parseFloat(ema20.toFixed(2)),
+      ema50:        parseFloat(ema50.toFixed(2)),
+      ema200:       parseFloat(ema200.toFixed(2)),
       aboveEma20,
-      distancePct,
+      aboveEma50,
+      aboveEma200,
+      goldenCross,
+      ema50Slope,
+      regime,
+      signal:       regime === "BULL" ? "BULL" : regime === "BEAR" ? "BEAR" : "SIDEWAYS",
+      advice:       adviceMap[regime],
       changePct,
-      emaSlope: parseFloat(emaSlope.toFixed(3)),
-      signal: aboveEma20 ? "BULL" : "BEAR",
-      advice: aboveEma20
-        ? "Market regime: BULLISH — Safe to take long swings. Prefer Score ≥ 4 VWAP entries."
-        : "Market regime: BEARISH — Avoid new longs. Reduce position sizes. Wait for Nifty reclaim of 20EMA.",
-      asOf: bars[bars.length - 1].date,
+      weekChangePct,
+      high52w,
+      low52w,
+      positionIn52w,
+      sparkline,
+      asOf:         bars[bars.length - 1].date,
     });
   } catch (err) {
     res.status(500).json({ ok: false, error: "Failed to fetch regime data" });

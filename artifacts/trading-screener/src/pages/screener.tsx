@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useCallback } from "react";
 import { useListScreenerPresets, useRunScreener, ScreenerCriteria } from "@workspace/api-client-react";
 import { useQuery } from "@tanstack/react-query";
+import { MarketRegimeBanner, useRegime } from "@/components/market-regime-banner";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,7 +18,7 @@ import { RsiBadge } from "@/components/rsi-badge";
 import {
   Play, Loader2, Filter, TrendingUp, TrendingDown, Minus,
   Activity, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown, BarChart2,
-  CheckCircle2, XCircle, MinusCircle, Info,
+  CheckCircle2, XCircle, MinusCircle, Info, ShieldCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ScreenerChartPanel } from "@/components/screener-chart-panel";
@@ -302,6 +303,8 @@ export default function Screener() {
 
   const [criteria, setCriteria] = useState<ScreenerCriteria>({ exchange: "ALL" });
   const [vwapFilters, setVwapFilters] = useState({ aboveVwap: false, risingSlope: false, buyingFlow: false });
+  const [regimeFilter, setRegimeFilter] = useState(false);
+  const { data: regime } = useRegime();
 
   // Chart panel state
   const [chartSymbol, setChartSymbol] = useState<string | null>(null);
@@ -363,13 +366,20 @@ export default function Screener() {
     if (signalFilter !== "ALL") data = data.filter(r => r.vwapSignal === signalFilter);
     if (showPullbackOnly) data = data.filter(r => (r as any).isPullback);
     if (showMTFOnly) data = data.filter(r => r.mtfAlignment === "FULL");
+    if (regimeFilter && regime?.ok) {
+      const r = regime.regime;
+      if (r === "BULL")     data = data.filter(e => e.score >= 3 && e.vwapSignal === "BULLISH");
+      if (r === "CAUTION")  data = data.filter(e => e.score >= 4 && e.vwapSignal === "BULLISH");
+      if (r === "BEAR")     data = data.filter(e => e.vwapSignal === "BEARISH");
+      if (r === "RECOVERY") data = data.filter(e => e.score >= 4 && e.vwapSignal === "BULLISH");
+    }
     return [...data].sort((a, b) => {
       const av = a[sortKey as keyof VWAPEntry] as number | string;
       const bv = b[sortKey as keyof VWAPEntry] as number | string;
       const cmp = typeof av === "string" ? av.localeCompare(bv as string) : (av as number) - (bv as number);
       return sortDir === "desc" ? -cmp : cmp;
     });
-  }, [vwapScan, sortKey, sortDir, sectorFilter, signalFilter, showPullbackOnly]);
+  }, [vwapScan, sortKey, sortDir, sectorFilter, signalFilter, showPullbackOnly, showMTFOnly, regimeFilter, regime]);
 
   function toggleSort(key: SortKey) {
     if (sortKey === key) setSortDir(d => d === "desc" ? "asc" : "desc");
@@ -443,12 +453,19 @@ export default function Screener() {
         </div>
       </div>
 
+      {/* Market Regime Banner */}
+      <MarketRegimeBanner
+        showFilter
+        filterEnabled={regimeFilter}
+        onFilterChange={setRegimeFilter}
+      />
+
       <Tabs defaultValue="screener">
         <TabsList>
           <TabsTrigger value="screener" className="gap-1.5"><Filter className="h-3.5 w-3.5" />Custom Screener</TabsTrigger>
           <TabsTrigger value="vwap-scan" className="gap-1.5">
             <Activity className="h-3.5 w-3.5" />VWAP Scan
-            {vwapScan && <span className="ml-1 bg-primary/20 text-primary text-[9px] px-1.5 py-0.5 rounded-full font-bold">{vwapScan.results.length}</span>}
+            {vwapScan && <span className="ml-1 bg-primary/20 text-primary text-[9px] px-1.5 py-0.5 rounded-full font-bold">{sortedVwap.length}</span>}
           </TabsTrigger>
         </TabsList>
 
@@ -733,6 +750,21 @@ export default function Screener() {
                         <SelectItem value="BEARISH" className="text-xs">Bearish</SelectItem>
                       </SelectContent>
                     </Select>
+                    <Button
+                      variant={regimeFilter ? "default" : "outline"}
+                      size="sm"
+                      className={`h-7 px-2.5 text-xs gap-1.5 ${regimeFilter
+                        ? regime?.regime === "BULL"     ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/50 hover:bg-emerald-500/30"
+                          : regime?.regime === "BEAR"   ? "bg-rose-500/20 text-rose-400 border-rose-500/50 hover:bg-rose-500/30"
+                          : regime?.regime === "CAUTION"? "bg-amber-500/20 text-amber-400 border-amber-500/50 hover:bg-amber-500/30"
+                          :                              "bg-blue-500/20 text-blue-400 border-blue-500/50 hover:bg-blue-500/30"
+                        : ""}`}
+                      onClick={() => setRegimeFilter(p => !p)}
+                      title="Show only stocks appropriate for the current market regime (based on Nifty 50 EMA50/200)"
+                    >
+                      <ShieldCheck className="h-3 w-3" />
+                      {regimeFilter ? `${regime?.regime ?? "?"} Regime ON` : "Regime Filter"}
+                    </Button>
                     <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => refetchVwap()}>
                       <RefreshCw className="h-3.5 w-3.5" />
                     </Button>

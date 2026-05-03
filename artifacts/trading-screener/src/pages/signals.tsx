@@ -11,15 +11,35 @@ import { RsiBadge } from "@/components/rsi-badge";
 import { SignalStrengthBadge } from "@/components/signal-strength-badge";
 import { Target, ShieldAlert, ArrowRight } from "lucide-react";
 import type { ListSignalsType } from "@workspace/api-client-react/src/generated/api.schemas";
+import { MarketRegimeBanner, useRegime } from "@/components/market-regime-banner";
 
 export default function Signals() {
   const [type, setType] = useState<ListSignalsType>("ALL");
   const [minWinRate, setMinWinRate] = useState([60]);
+  const [regimeFilter, setRegimeFilter] = useState(false);
+
+  const { data: regime } = useRegime();
 
   const { data, isLoading } = useListSignals({
     type: type === "ALL" ? undefined : type,
     minWinRate: minWinRate[0]
   });
+
+  const filteredSignals = React.useMemo(() => {
+    const signals = data?.signals ?? [];
+    if (!regimeFilter || !regime?.ok) return signals;
+
+    const r = regime.regime;
+    return signals.filter(signal => {
+      if (r === "BULL")     return signal.signalType === "BULLISH";
+      if (r === "BEAR")     return signal.signalType === "BEARISH";
+      if (r === "CAUTION")  return signal.signalType === "BULLISH" && signal.strength === "HIGH";
+      if (r === "RECOVERY") return signal.signalType === "BULLISH" && signal.strength === "HIGH";
+      return true;
+    });
+  }, [data, regime, regimeFilter]);
+
+  const hiddenCount = (data?.signals?.length ?? 0) - filteredSignals.length;
 
   return (
     <div className="space-y-6">
@@ -54,6 +74,22 @@ export default function Signals() {
         </div>
       </div>
 
+      {/* Market Regime Banner */}
+      <MarketRegimeBanner
+        showFilter
+        filterEnabled={regimeFilter}
+        onFilterChange={setRegimeFilter}
+      />
+
+      {/* Hidden count notice */}
+      {regimeFilter && hiddenCount > 0 && (
+        <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-muted/40 border border-border text-xs text-muted-foreground">
+          <span className="font-semibold text-foreground">{hiddenCount}</span> signal{hiddenCount !== 1 ? "s" : ""} hidden by the regime filter
+          ({regime?.regime === "BULL" ? "showing bullish only" : regime?.regime === "BEAR" ? "showing bearish only" : "showing high-strength bullish only"}).
+          <button className="ml-auto underline hover:text-foreground" onClick={() => setRegimeFilter(false)}>Clear</button>
+        </div>
+      )}
+
       {isLoading ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {Array.from({ length: 6 }).map((_, i) => (
@@ -68,14 +104,18 @@ export default function Signals() {
             </Card>
           ))}
         </div>
-      ) : data?.signals.length === 0 ? (
+      ) : filteredSignals.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 text-center border rounded-lg border-dashed bg-card/50">
           <p className="text-xl font-medium text-muted-foreground">No signals found matching criteria</p>
-          <p className="text-sm text-muted-foreground mt-2">Try adjusting the min win rate slider or signal type.</p>
+          <p className="text-sm text-muted-foreground mt-2">
+            {regimeFilter
+              ? "Regime filter is active — try disabling it or adjusting signal type."
+              : "Try adjusting the min win rate slider or signal type."}
+          </p>
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {data?.signals.map((signal) => (
+          {filteredSignals.map((signal) => (
             <Card key={signal.id} className="flex flex-col">
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between">
@@ -87,6 +127,16 @@ export default function Signals() {
                       <Badge variant={signal.signalType === "BULLISH" ? "default" : "destructive"}>
                         {signal.signalType}
                       </Badge>
+                      {regime?.ok && (
+                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${
+                          regime.regime === "BULL"     ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                          : regime.regime === "BEAR"   ? "bg-rose-500/15 text-rose-400 border-rose-500/30"
+                          : regime.regime === "CAUTION"? "bg-amber-500/15 text-amber-400 border-amber-500/30"
+                          :                              "bg-blue-500/15 text-blue-400 border-blue-500/30"
+                        }`}>
+                          {regime.regime}
+                        </span>
+                      )}
                     </CardTitle>
                     <CardDescription className="mt-1">{signal.setupName}</CardDescription>
                   </div>
