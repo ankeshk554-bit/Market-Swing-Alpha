@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import {
   Zap, Plus, Trash2, Play, CheckCircle2, XCircle, AlertTriangle,
-  Clock, BarChart3, Activity, RefreshCw, Info,
+  Clock, BarChart3, Activity, RefreshCw, Info, Timer, Cpu,
 } from "lucide-react";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -54,6 +54,19 @@ interface AutoTradeRule {
   createdAt: string;
 }
 
+interface SchedulerStatus {
+  running: boolean;
+  lastCheckAt: string | null;
+  nextCheckAt: string | null;
+  lastCheckResults: {
+    rulesEvaluated: number;
+    stocksScanned: number;
+    triggersFired: number;
+    skipped: number;
+    matches: Array<{ rule: string; symbol: string; status: string }>;
+  } | null;
+}
+
 interface AutoTradeLog {
   id: number;
   ruleId: number;
@@ -87,6 +100,130 @@ function statusColor(status: string) {
     case "FAILED": return "text-rose-400 bg-rose-950/30 border-rose-500/40";
     default: return "text-muted-foreground bg-muted/20 border-border";
   }
+}
+
+// ─── Countdown hook ───────────────────────────────────────────────────────────
+
+function useCountdown(targetIso: string | null): string {
+  const [label, setLabel] = useState("");
+  useEffect(() => {
+    function update() {
+      if (!targetIso) { setLabel("—"); return; }
+      const diff = Math.max(0, Math.floor((new Date(targetIso).getTime() - Date.now()) / 1000));
+      if (diff <= 0) { setLabel("now"); return; }
+      const m = Math.floor(diff / 60);
+      const s = diff % 60;
+      setLabel(m > 0 ? `${m}m ${s}s` : `${s}s`);
+    }
+    update();
+    const id = setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, [targetIso]);
+  return label;
+}
+
+// ─── Scheduler Status Card ────────────────────────────────────────────────────
+
+function SchedulerStatusCard({ status, onCheckNow, isChecking }: {
+  status: SchedulerStatus | undefined;
+  onCheckNow: () => void;
+  isChecking: boolean;
+}) {
+  const countdown = useCountdown(status?.nextCheckAt ?? null);
+  const results = status?.lastCheckResults;
+
+  return (
+    <Card className="border-blue-500/20 bg-blue-950/5">
+      <CardContent className="p-4">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          {/* Left: status */}
+          <div className="flex items-center gap-3">
+            <div className={`h-2.5 w-2.5 rounded-full shrink-0 ${status?.running ? "bg-emerald-400 shadow-[0_0_6px_1px_rgba(52,211,153,0.6)] animate-pulse" : "bg-muted-foreground/40"}`} />
+            <div>
+              <div className="flex items-center gap-2">
+                <Cpu className="h-3.5 w-3.5 text-blue-400" />
+                <span className="text-xs font-semibold">Auto-Trade Scheduler</span>
+                <Badge className={`text-[9px] px-1.5 py-0 border ${status?.running ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" : "bg-muted/30 text-muted-foreground border-border"}`}>
+                  {status?.running ? "RUNNING" : "STOPPED"}
+                </Badge>
+              </div>
+              <p className="text-[10px] text-muted-foreground mt-0.5">
+                Checks every 5 min during market hours (9:15–15:30 IST)
+              </p>
+            </div>
+          </div>
+
+          {/* Center: timing */}
+          <div className="flex items-center gap-5 text-center">
+            <div>
+              <p className="text-[9px] text-muted-foreground/70 uppercase tracking-wide">Last Check</p>
+              <p className="text-xs font-mono text-foreground/80">
+                {status?.lastCheckAt ? timeAgo(status.lastCheckAt) : "Never"}
+              </p>
+            </div>
+            <div>
+              <p className="text-[9px] text-muted-foreground/70 uppercase tracking-wide">Next Check</p>
+              <p className="text-xs font-mono text-blue-300 flex items-center gap-1">
+                <Timer className="h-3 w-3" />{countdown}
+              </p>
+            </div>
+          </div>
+
+          {/* Right: check now */}
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs border-blue-500/30 hover:bg-blue-950/30"
+            onClick={onCheckNow}
+            disabled={isChecking}
+          >
+            <RefreshCw className={`h-3 w-3 mr-1 ${isChecking ? "animate-spin" : ""}`} />
+            {isChecking ? "Checking…" : "Check Now"}
+          </Button>
+        </div>
+
+        {/* Last check results */}
+        {results && (
+          <div className="mt-3 pt-3 border-t border-border/30">
+            <div className="flex items-center gap-4 flex-wrap">
+              <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                <BarChart3 className="h-3 w-3" />
+                <span>{results.rulesEvaluated} rules evaluated</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                <Activity className="h-3 w-3" />
+                <span>{results.stocksScanned} stocks scanned</span>
+              </div>
+              <div className={`flex items-center gap-1.5 text-[10px] font-semibold ${results.triggersFired > 0 ? "text-emerald-400" : "text-muted-foreground"}`}>
+                <Zap className="h-3 w-3" />
+                <span>{results.triggersFired} triggered</span>
+              </div>
+              {results.skipped > 0 && (
+                <div className="flex items-center gap-1.5 text-[10px] text-amber-400/70">
+                  <Clock className="h-3 w-3" />
+                  <span>{results.skipped} skipped (daily limit)</span>
+                </div>
+              )}
+            </div>
+
+            {results.matches.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {results.matches.map((m, i) => (
+                  <span key={i} className={`text-[9px] border rounded px-1.5 py-0.5 font-mono ${
+                    m.status === "ORDER_PLACED" ? "bg-emerald-950/30 border-emerald-500/30 text-emerald-300" :
+                    m.status === "ALERT_SENT" ? "bg-blue-950/30 border-blue-500/30 text-blue-300" :
+                    "bg-muted/30 border-border text-muted-foreground"
+                  }`}>
+                    {m.symbol} · {m.rule} · {m.status.replace("_", " ")}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 // ─── Rule Card ────────────────────────────────────────────────────────────────
@@ -481,6 +618,32 @@ export default function AutoTrade() {
     refetchInterval: 60_000,
   });
 
+  const { data: schedulerData, refetch: refetchScheduler } = useQuery<SchedulerStatus>({
+    queryKey: ["autotrade-scheduler-status"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/autotrade/scheduler-status`);
+      if (!r.ok) throw new Error("Failed");
+      return r.json();
+    },
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  });
+
+  const checkNowMutation = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(`${BASE}/api/autotrade/check-now`, { method: "POST" });
+      if (!r.ok) throw new Error("Check failed");
+      return r.json();
+    },
+    onSuccess: data => {
+      toast.success(`Scheduler check complete — ${data.schedulerStatus?.lastCheckResults?.triggersFired ?? 0} triggers fired`);
+      qc.invalidateQueries({ queryKey: ["autotrade-logs"] });
+      qc.invalidateQueries({ queryKey: ["autotrade-rules"] });
+      refetchScheduler();
+    },
+    onError: () => toast.error("Manual check failed"),
+  });
+
   const createMutation = useMutation({
     mutationFn: async (body: object) => {
       const r = await fetch(`${BASE}/api/autotrade/rules`, {
@@ -586,11 +749,18 @@ export default function AutoTrade() {
         ))}
       </div>
 
+      {/* Scheduler status */}
+      <SchedulerStatusCard
+        status={schedulerData}
+        onCheckNow={() => checkNowMutation.mutate()}
+        isChecking={checkNowMutation.isPending}
+      />
+
       {/* Warning */}
       <div className="flex gap-2 rounded-lg border border-rose-500/20 bg-rose-950/10 p-3 text-xs text-rose-300/80">
         <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
         <div>
-          <strong>Auto-trading places real orders.</strong> Make sure your Shoonya broker credentials are configured in Settings. Rules are evaluated when you manually trigger them or via the "Test Trigger" button below. Automatic scheduled checks run every 5 minutes during market hours (9:15–15:30 IST).
+          <strong>Auto-trading places real orders.</strong> Make sure your Shoonya broker credentials are configured in Settings. The scheduler automatically evaluates all enabled rules against the VWAP scan every 5 minutes during market hours (9:15–15:30 IST).
         </div>
       </div>
 

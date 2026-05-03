@@ -2,21 +2,19 @@ import { Router } from "express";
 import { db, autoTradeRulesTable, autoTradeLogsTable } from "@workspace/db";
 import { eq, desc } from "drizzle-orm";
 import { z } from "zod/v4";
-import { placeOrder, getShoonyaStatus, getFunds } from "../lib/shoonya.js";
-import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
-import { computeAllIndicators } from "../lib/indicators.js";
 import { logger } from "../lib/logger.js";
+import { executeTrigger, getAutoTradeStatus } from "../lib/autoTradeEngine.js";
 
 const router = Router();
 
 const ConditionsSchema = z.object({
-  minVwapScore:           z.number().min(-4).max(6).optional(),
-  requireAboveVwap:       z.boolean().optional(),
-  requireMtfFull:         z.boolean().optional(),
-  maxDistancePct:         z.number().optional(),
-  requirePullback:        z.boolean().optional(),
-  requireMarketRegimeBull:z.boolean().optional(),
-  requireBuyFlow:         z.boolean().optional(),
+  minVwapScore:            z.number().min(-4).max(6).optional(),
+  requireAboveVwap:        z.boolean().optional(),
+  requireMtfFull:          z.boolean().optional(),
+  maxDistancePct:          z.number().optional(),
+  requirePullback:         z.boolean().optional(),
+  requireMarketRegimeBull: z.boolean().optional(),
+  requireBuyFlow:          z.boolean().optional(),
 });
 
 const ActionSchema = z.object({
@@ -38,15 +36,20 @@ const RuleSchema = z.object({
 });
 
 // GET /api/autotrade/rules
-router.get("/autotrade/rules", async (req, res) => {
+router.get("/autotrade/rules", async (_req, res) => {
   const rules = await db.select().from(autoTradeRulesTable).orderBy(desc(autoTradeRulesTable.createdAt));
   res.json({ rules });
 });
 
 // GET /api/autotrade/logs
-router.get("/autotrade/logs", async (req, res) => {
-  const logs = await db.select().from(autoTradeLogsTable).orderBy(desc(autoTradeLogsTable.createdAt)).limit(50);
+router.get("/autotrade/logs", async (_req, res) => {
+  const logs = await db.select().from(autoTradeLogsTable).orderBy(desc(autoTradeLogsTable.createdAt)).limit(100);
   res.json({ logs });
+});
+
+// GET /api/autotrade/scheduler-status
+router.get("/autotrade/scheduler-status", (_req, res) => {
+  res.json(getAutoTradeStatus());
 });
 
 // POST /api/autotrade/rules
@@ -72,7 +75,7 @@ router.put("/autotrade/rules/:id", async (req, res) => {
     res.status(400).json({ error: "Validation failed" });
     return;
   }
-  const [rule] = await db.update(autoTradeRulesTable).set(parsed.data).where(eq(autoTradeRulesTable.id, id)).returning();
+  const [rule] = await db.update(autoTradeRulesTable).set(parsed.data as any).where(eq(autoTradeRulesTable.id, id)).returning();
   if (!rule) { res.status(404).json({ error: "Rule not found" }); return; }
   res.json({ ok: true, rule });
 });
@@ -93,93 +96,26 @@ router.post("/autotrade/rules/:id/trigger", async (req, res) => {
   const symbol = req.body.symbol ?? rule.symbol;
   if (!symbol) { res.status(400).json({ error: "No symbol specified" }); return; }
 
-  const result = await executeTrigger(rule as any, symbol, "Manual trigger from UI");
+  const result = await executeTrigger(rule, symbol, "Manual trigger from UI");
   res.json(result);
 });
 
-// ─── Core trigger executor ────────────────────────────────────────────────────
-
-export async function executeTrigger(
-  rule: typeof autoTradeRulesTable.$inferSelect,
-  symbol: string,
-  reason: string,
-): Promise<{ ok: boolean; orderId?: string; error?: string; dryRun?: boolean }> {
-  const action = rule.action as { type: string; quantity?: number; quantityMode?: string; capitalPct?: number; priceType: string; product: string };
-  const isDryRun = action.type === "ALERT_ONLY";
-  const status = getShoonyaStatus();
-
-  // Determine quantity
-  let qty = action.quantity ?? 1;
-  if (action.quantityMode === "capital_pct" && action.capitalPct) {
-    try {
-      const funds = await getFunds();
-      if (funds.ok && funds.funds) {
-        const available = parseFloat(funds.funds.cash ?? funds.funds.marginAvailable ?? "10000");
-        const bars = await fetchHistoricalBars(`${symbol}.NS`, "1mo");
-        const price = bars.length ? bars[bars.length - 1].close : 100;
-        qty = Math.max(1, Math.floor((available * action.capitalPct / 100) / price));
-      }
-    } catch { /* fallback to qty=1 */ }
+// POST /api/autotrade/check-now — manually fire a scheduler check cycle
+router.post("/autotrade/check-now", async (req, res) => {
+  try {
+    const { runVWAPScan } = await import("./screener.js");
+    const { runAutoTradeCheck } = await import("../lib/autoTradeEngine.js");
+    const scan = await runVWAPScan();
+    const entries = scan.map(e => ({
+      symbol: e.symbol, score: e.score, aboveVwap: e.aboveVwap,
+      mtfAlignment: e.mtfAlignment, isPullback: e.isPullback,
+      orderFlowBias: e.orderFlowBias, distancePct: e.distancePct,
+    }));
+    await runAutoTradeCheck(entries);
+    res.json({ ok: true, stocksScanned: entries.length, schedulerStatus: getAutoTradeStatus() });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err.message });
   }
-
-  let orderId: string | undefined;
-  let logStatus = "TRIGGERED";
-  let logError: string | undefined;
-
-  if (!isDryRun) {
-    if (!status.connected) {
-      logStatus = "FAILED";
-      logError = "Shoonya not connected";
-    } else {
-      try {
-        const result = await placeOrder({
-          symbol,
-          exchange: "NSE",
-          transactionType: action.type === "BUY" ? "B" : "S",
-          quantity: qty,
-          price: 0,
-          product: action.product as "C" | "M",
-          priceType: action.priceType as "MKT" | "LMT",
-          retention: "DAY",
-          remarks: `AutoTrade: ${rule.name}`,
-        });
-        if (result.ok) {
-          orderId = result.orderId;
-          logStatus = "ORDER_PLACED";
-        } else {
-          logStatus = "FAILED";
-          logError = result.error;
-        }
-      } catch (err: any) {
-        logStatus = "FAILED";
-        logError = err.message;
-      }
-    }
-  } else {
-    logStatus = "ALERT_SENT";
-  }
-
-  // Log the trigger
-  await db.insert(autoTradeLogsTable).values({
-    ruleId: rule.id,
-    ruleName: rule.name,
-    symbol,
-    action: action.type,
-    triggerReason: reason,
-    orderId: orderId ?? null,
-    status: logStatus,
-    price: null,
-    quantity: qty,
-    error: logError ?? null,
-  });
-
-  // Update rule last triggered
-  await db.update(autoTradeRulesTable)
-    .set({ lastTriggeredAt: new Date(), tradesTodayCount: (rule.tradesTodayCount ?? 0) + 1 })
-    .where(eq(autoTradeRulesTable.id, rule.id));
-
-  logger.info({ ruleId: rule.id, symbol, logStatus, orderId }, "Auto-trade rule triggered");
-  return { ok: logStatus !== "FAILED", orderId, error: logError, dryRun: isDryRun };
-}
+});
 
 export default router;

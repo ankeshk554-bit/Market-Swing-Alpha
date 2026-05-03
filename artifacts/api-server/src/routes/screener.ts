@@ -70,7 +70,8 @@ function getMonthlyAnchorIndex(bars: { date: string }[]): number {
 
 // ─── Main scan ────────────────────────────────────────────────────────────────
 
-async function runVWAPScan(): Promise<VWAPScanEntry[]> {
+export type { VWAPScanEntry };
+export async function runVWAPScan(): Promise<VWAPScanEntry[]> {
   if (vwapCache && Date.now() < vwapCache.expiresAt) return vwapCache.data;
 
   const tasks = STOCK_UNIVERSE.map(info => async (): Promise<VWAPScanEntry | null> => {

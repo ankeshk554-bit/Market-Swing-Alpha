@@ -5,6 +5,8 @@ import { STOCK_UNIVERSE } from "./stockUniverse.js";
 import { refreshStockData } from "./dataRefresher.js";
 import { broadcastEvent } from "./sseManager.js";
 import { logger } from "./logger.js";
+import { startAutoTradeScheduler, resetDailyTradeCounts } from "./autoTradeEngine.js";
+import { runVWAPScan } from "../routes/screener.js";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -60,6 +62,7 @@ let schedulerInterval: ReturnType<typeof setInterval> | null = null;
 let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
 let wasMarketOpen = false;
 let lastRefreshAt: Date | null = null;
+let lastDailyResetDate: string | null = null;
 
 async function runRefreshCycle(): Promise<void> {
   if (!isMarketOpen()) {
@@ -212,9 +215,31 @@ export function startScheduler(): void {
 
   wasMarketOpen = isMarketOpen();
 
+  // Auto-trade scheduler: runs every 5 minutes during market hours
+  startAutoTradeScheduler(async () => {
+    const scan = await runVWAPScan();
+    return scan.map(e => ({
+      symbol: e.symbol,
+      score: e.score,
+      aboveVwap: e.aboveVwap,
+      mtfAlignment: e.mtfAlignment,
+      isPullback: e.isPullback,
+      orderFlowBias: e.orderFlowBias,
+      distancePct: e.distancePct,
+    }));
+  });
+
   // Main refresh every 30 minutes
   schedulerInterval = setInterval(async () => {
     const nowOpen = isMarketOpen();
+    const nowIST = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    const todayStr = nowIST.toISOString().split("T")[0];
+
+    // Reset daily trade counts once per day at market open
+    if (nowOpen && lastDailyResetDate !== todayStr) {
+      lastDailyResetDate = todayStr;
+      await resetDailyTradeCounts();
+    }
 
     if (!wasMarketOpen && nowOpen) {
       broadcastEvent({ type: "market_open", data: { timestamp: new Date().toISOString() } });
