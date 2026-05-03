@@ -8,6 +8,7 @@ import { Link } from "wouter";
 import { MarketRegimeBanner } from "@/components/market-regime-banner";
 import { PnlAttributionChart } from "@/components/pnl-attribution-chart";
 import { SectorRotationHeatmap } from "@/components/sector-rotation-heatmap";
+import { NiftyVolumeProfile } from "@/components/nifty-volume-profile";
 
 function formatPrice(price: number) {
   return new Intl.NumberFormat("en-IN", {
@@ -144,8 +145,11 @@ export default function Home() {
         </div>
       </div>
 
-      {/* P&L Attribution */}
-      <PnlAttributionChart />
+      {/* NIFTY Market Profile */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <NiftyVolumeProfile />
+        <PnlAttributionChart />
+      </div>
 
       {/* Sector Rotation */}
       <SectorRotationHeatmap />

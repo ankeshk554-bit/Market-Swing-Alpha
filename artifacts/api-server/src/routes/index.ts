@@ -18,6 +18,7 @@ import settingsRouter from "./settings.js";
 import autotradeRouter from "./autotrade.js";
 import optionsRouter from "./options.js";
 import breakoutsRouter from "./breakouts.js";
+import volumeProfileRouter from "./volumeProfile.js";
 
 const router: IRouter = Router();
 
@@ -40,5 +41,6 @@ router.use(settingsRouter);
 router.use(autotradeRouter);
 router.use(optionsRouter);
 router.use(breakoutsRouter);
+router.use(volumeProfileRouter);
 
 export default router;
