@@ -872,6 +872,7 @@ export default function StockDetail() {
 
   const stock = data.stock;
   const vwap = ofData?.vwap;
+  const rsi14 = stock.indicators?.rsi14 ?? null;
   const metrics = ofData?.metrics;
 
   return (
@@ -1336,9 +1337,19 @@ export default function StockDetail() {
                     <div className="text-right">
                       <div className="font-mono text-sm text-purple-400">₹{vwap.current.toFixed(2)}</div>
                       <div className={`text-[10px] font-mono ${vwap.aboveVwap ? "text-emerald-400" : "text-rose-400"}`}>
-                        VWAP dev {vwap.aboveVwap ? "▲" : "▼"} {Math.abs(vwap.distancePct).toFixed(2)}% {vwap.aboveVwap ? "above" : "below"}
+                        VWAP dev {vwap.aboveVwap ? "▲" : "▼"} {Math.abs(vwap.distancePct ?? 0).toFixed(2)}% {vwap.aboveVwap ? "above" : "below"}
                       </div>
                     </div>
+                  </div>
+                  {rsi14 != null && (
+                    <div className="flex justify-between items-center border-b pb-2">
+                      <span className="text-muted-foreground text-sm">RSI (14)</span>
+                      <RsiBadge value={rsi14} />
+                    </div>
+                  )}
+                  <div className="flex justify-between items-center border-b pb-2">
+                    <span className="text-muted-foreground text-sm">RSI (14)</span>
+                    <RsiBadge value={stock.indicators.rsi14} />
                   </div>
                   <div className="flex justify-between items-center border-b pb-2">
                     <span className="text-muted-foreground text-sm">VWAP Slope</span>

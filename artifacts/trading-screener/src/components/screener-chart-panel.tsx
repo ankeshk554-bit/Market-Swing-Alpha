@@ -116,6 +116,7 @@ interface OFBar {
 interface StockData {
   stock: { symbol: string; name: string; sector: string; currentPrice: number; change: number; changePct: number };
   history: HistoryBar[];
+  indicators?: { rsi14?: number | null };
 }
 interface OrderFlowData { bars: OFBar[] }
 
@@ -317,6 +318,7 @@ export function ScreenerChartPanel({ symbol, name, onClose, onBuy }: Props) {
                 <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-amber-400" />EMA50</span>
                 <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-rose-400" />EMA200</span>
                 {chartTf === "D" && <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-purple-400" />VWAP</span>}
+                {stockData?.indicators?.rsi14 != null && <span className="flex items-center gap-1"><span className="inline-block w-4 h-0.5 bg-indigo-400" />RSI {stockData.indicators.rsi14.toFixed(1)}</span>}
               </div>
               <div className="flex items-center gap-0.5">
                 {(["D", "W"] as const).map(tf => (
@@ -366,6 +368,9 @@ export function ScreenerChartPanel({ symbol, name, onClose, onBuy }: Props) {
 
                   {/* VWAP */}
                   <Line type="monotone" dataKey="vwap"  stroke="#a78bfa" dot={false} strokeWidth={2} activeDot={false} connectNulls />
+                  {chartTf === "D" && stockData?.indicators?.rsi14 != null && (
+                    <Line type="monotone" dataKey="rsi" stroke="#6366f1" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />
+                  )}
                   {/* AVWAP period low */}
                   <Line type="monotone" dataKey="avwap" stroke="#fb923c" dot={false} strokeWidth={1.5} strokeDasharray="5 3" activeDot={false} connectNulls={false} />
                   <Line type="monotone" dataKey="avwapSwingHigh" stroke="#f43f5e" dot={false} strokeWidth={1.5} strokeDasharray="5 3" activeDot={false} connectNulls={false} />
