@@ -23,7 +23,7 @@ import {
   Line, Bar, Area,
   XAxis, YAxis, CartesianGrid,
   Tooltip as RechartsTooltip,
-  ResponsiveContainer, Cell, ReferenceLine,
+  ResponsiveContainer, Cell, ReferenceLine, Customized,
 } from "recharts";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -80,6 +80,63 @@ function fmtVol(v: number) {
 function biasColor(bias: string) {
   return bias === "BUYING" ? "text-emerald-400" : bias === "SELLING" ? "text-rose-400" : "text-slate-400";
 }
+
+// ─── EMA computation ──────────────────────────────────────────────────────────
+function computeEMA(prices: number[], period: number): (number | null)[] {
+  const result: (number | null)[] = [];
+  if (prices.length === 0) return result;
+  const k = 2 / (period + 1);
+  let ema = 0; let ready = false; let sum = 0; let count = 0;
+  for (let i = 0; i < prices.length; i++) {
+    if (!ready) {
+      sum += prices[i]; count++;
+      if (count >= period) { ema = sum / period; ready = true; result.push(parseFloat(ema.toFixed(2))); }
+      else result.push(null);
+    } else {
+      ema = prices[i] * k + ema * (1 - k);
+      result.push(parseFloat(ema.toFixed(2)));
+    }
+  }
+  return result;
+}
+
+// ─── Custom candlestick SVG renderer (recharts <Customized>) ──────────────────
+function CandlestickLayer(props: any) {
+  const { xAxisMap, yAxisMap, data } = props;
+  const xAxis = xAxisMap && (xAxisMap[0] ?? Object.values(xAxisMap)[0]) as any;
+  const yAxis = yAxisMap && (yAxisMap[0] ?? Object.values(yAxisMap)[0]) as any;
+  if (!xAxis?.scale || !yAxis?.scale || !data?.length) return null;
+  const xScale = xAxis.scale;
+  const yScale = yAxis.scale;
+  const bw: number = typeof xScale.bandwidth === "function" ? xScale.bandwidth() : 8;
+  const candleW = Math.max(2, Math.min(12, bw * 0.72));
+
+  return (
+    <g>
+      {(data as any[]).map((d, i) => {
+        const xLeft = xScale(d.dateStr ?? d.date ?? i);
+        if (xLeft == null) return null;
+        const cx = xLeft + bw / 2;
+        const openY  = yScale(d.open);
+        const closeY = yScale(d.close);
+        const highY  = yScale(d.high);
+        const lowY   = yScale(d.low);
+        const bodyTop = Math.min(openY, closeY);
+        const bodyH   = Math.max(1, Math.abs(closeY - openY));
+        const bull = d.close >= d.open;
+        const bodyFill = bull ? "#22c55e" : "#ef4444";
+        const wickStroke = bull ? "#16a34a" : "#dc2626";
+        return (
+          <g key={i}>
+            <line x1={cx} y1={highY} x2={cx} y2={lowY} stroke={wickStroke} strokeWidth={1} />
+            <rect x={cx - candleW / 2} y={bodyTop} width={candleW} height={bodyH} fill={bodyFill} />
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
 function slopeIcon(slope: string) {
   return slope === "rising" ? <TrendingUp className="h-3 w-3 text-emerald-400 inline ml-1" />
     : slope === "falling" ? <TrendingDown className="h-3 w-3 text-rose-400 inline ml-1" />
@@ -135,13 +192,22 @@ function QuickStockView({ symbol, quick }: {
 }) {
   const [orderOpen, setOrderOpen] = useState(false);
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
+  const [showQEma20, setShowQEma20] = useState(true);
+  const [showQEma50, setShowQEma50] = useState(true);
+  const [showQEma200, setShowQEma200] = useState(false);
 
-  const chartData = quick.history.map(d => ({
+  const closes = quick.history.map(d => d.close);
+  const ema20vals  = computeEMA(closes, 20);
+  const ema50vals  = computeEMA(closes, 50);
+  const ema200vals = computeEMA(closes, 200);
+
+  const chartData = quick.history.map((d, i) => ({
     ...d,
     dateStr: d.date.split("T")[0],
-    bodyStart: Math.min(d.open, d.close),
-    bodyEnd: Math.max(d.open, d.close),
     isBullish: d.close >= d.open,
+    ema20:  ema20vals[i],
+    ema50:  ema50vals[i],
+    ema200: ema200vals[i],
   }));
   const minLow = chartData.length ? Math.min(...chartData.map(d => d.low)) * 0.98 : 0;
   const maxHigh = chartData.length ? Math.max(...chartData.map(d => d.high)) * 1.02 : 0;
@@ -247,27 +313,49 @@ function QuickStockView({ symbol, quick }: {
       {chartData.length > 0 && (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Price History (3 months)</CardTitle>
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <CardTitle className="text-sm">Price History (3 months)</CardTitle>
+              <div className="flex items-center gap-1">
+                <button onClick={() => setShowQEma20(v => !v)}
+                  className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showQEma20 ? "bg-yellow-500/20 text-yellow-400 border-yellow-500/40" : "text-muted-foreground border-border"}`}>EMA20</button>
+                <button onClick={() => setShowQEma50(v => !v)}
+                  className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showQEma50 ? "bg-blue-500/20 text-blue-400 border-blue-500/40" : "text-muted-foreground border-border"}`}>EMA50</button>
+                <button onClick={() => setShowQEma200(v => !v)}
+                  className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showQEma200 ? "bg-rose-500/20 text-rose-400 border-rose-500/40" : "text-muted-foreground border-border"}`}>EMA200</button>
+              </div>
+            </div>
           </CardHeader>
-          <CardContent>
-            <ResponsiveContainer width="100%" height={320}>
-              <ComposedChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
+          <CardContent className="px-2 pb-2">
+            <ResponsiveContainer width="100%" height={280}>
+              <ComposedChart data={chartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(255,255,255,0.05)" />
                 <XAxis dataKey="dateStr" tick={{ fontSize: 9, fill: "#94a3b8" }}
                   tickFormatter={v => { const d = new Date(v); return `${d.getDate()}/${d.getMonth() + 1}`; }}
-                  interval={Math.floor(chartData.length / 8)}
+                  interval={Math.floor(chartData.length / 7)} tickLine={false} axisLine={false}
                 />
-                <YAxis domain={[minLow, maxHigh]} tick={{ fontSize: 10, fill: "#94a3b8" }}
-                  tickFormatter={v => `₹${v.toFixed(0)}`} width={65}
+                <YAxis domain={[minLow, maxHigh]} tick={{ fontSize: 9, fill: "#94a3b8" }}
+                  tickFormatter={v => `₹${v.toFixed(0)}`} width={58} orientation="right" tickLine={false} axisLine={false}
                 />
                 <RechartsTooltip content={<PriceTooltip />} />
-                <Bar dataKey="bodyStart" stackId="candle" fill="transparent" />
-                <Bar dataKey="bodyEnd" stackId="candle" radius={[1,1,0,0]}>
+                {/* Proper OHLC candlesticks with wicks */}
+                <Customized component={CandlestickLayer} />
+                {/* EMA overlays */}
+                {showQEma20  && <Line type="monotone" dataKey="ema20"  stroke="#eab308" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
+                {showQEma50  && <Line type="monotone" dataKey="ema50"  stroke="#3b82f6" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
+                {showQEma200 && <Line type="monotone" dataKey="ema200" stroke="#f43f5e" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
+              </ComposedChart>
+            </ResponsiveContainer>
+            {/* Volume sub-chart */}
+            <ResponsiveContainer width="100%" height={60}>
+              <BarChart data={chartData} margin={{ top: 0, right: 8, left: 0, bottom: 0 }}>
+                <XAxis dataKey="dateStr" hide />
+                <YAxis hide />
+                <Bar dataKey="volume" maxBarSize={8}>
                   {chartData.map((d, i) => (
-                    <Cell key={i} fill={d.isBullish ? "#22c55e" : "#ef4444"} />
+                    <Cell key={i} fill={d.isBullish ? "rgba(34,197,94,0.5)" : "rgba(239,68,68,0.5)"} />
                   ))}
                 </Bar>
-              </ComposedChart>
+              </BarChart>
             </ResponsiveContainer>
           </CardContent>
         </Card>
@@ -503,6 +591,9 @@ export default function StockDetail() {
   const [showAvwapPL, setShowAvwapPL] = useState(true);
   const [showAvwapSL, setShowAvwapSL] = useState(false);
   const [showBands, setShowBands] = useState(false);
+  const [showEma20, setShowEma20] = useState(true);
+  const [showEma50, setShowEma50] = useState(true);
+  const [showEma200, setShowEma200] = useState(false);
   const [orderOpen, setOrderOpen] = useState(false);
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
 
@@ -565,14 +656,19 @@ export default function StockDetail() {
     if (!data) return [];
     const ofByDate = new Map<string, OFBar>();
     (ofData?.bars ?? []).forEach(b => ofByDate.set(b.date, b));
-    return data.history.map(d => {
+    const closes = data.history.map(d => d.close);
+    const ema20vals  = computeEMA(closes, 20);
+    const ema50vals  = computeEMA(closes, 50);
+    const ema200vals = computeEMA(closes, 200);
+    return data.history.map((d, i) => {
       const dateStr = d.date.split("T")[0];
       const of = ofByDate.get(dateStr);
       return {
         ...d, dateStr,
-        bodyStart: Math.min(d.open, d.close),
-        bodyEnd: Math.max(d.open, d.close),
         isBullish: d.close >= d.open,
+        ema20:  ema20vals[i],
+        ema50:  ema50vals[i],
+        ema200: ema200vals[i],
         vwap: of?.vwap ?? null,
         vwapUpper1: of?.vwapUpper1 ?? null,
         vwapLower1: of?.vwapLower1 ?? null,
@@ -723,8 +819,18 @@ export default function StockDetail() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-base">Price Chart</span>
-                  {/* VWAP overlays toggles */}
-                  <div className="flex items-center gap-1 ml-2">
+                  {/* Overlay toggles */}
+                  <div className="flex items-center gap-1 ml-2 flex-wrap">
+                    <button onClick={() => setShowEma20(v => !v)}
+                      className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showEma20 ? "bg-yellow-500/20 text-yellow-400 border-yellow-500/40" : "text-muted-foreground border-border"}`}
+                    >EMA20</button>
+                    <button onClick={() => setShowEma50(v => !v)}
+                      className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showEma50 ? "bg-blue-500/20 text-blue-400 border-blue-500/40" : "text-muted-foreground border-border"}`}
+                    >EMA50</button>
+                    <button onClick={() => setShowEma200(v => !v)}
+                      className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showEma200 ? "bg-rose-500/20 text-rose-400 border-rose-500/40" : "text-muted-foreground border-border"}`}
+                    >EMA200</button>
+                    <span className="text-muted-foreground/30 mx-0.5">|</span>
                     <button
                       onClick={() => setShowVwap(v => !v)}
                       className={`text-[10px] px-2 py-0.5 rounded border font-mono transition-all ${showVwap ? "bg-purple-500/20 text-purple-400 border-purple-500/40" : "text-muted-foreground border-border"}`}
@@ -752,6 +858,9 @@ export default function StockDetail() {
               </div>
               {/* Legend */}
               <div className="flex items-center gap-4 mt-2 text-[10px] text-muted-foreground flex-wrap">
+                {showEma20  && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-yellow-400"></span>EMA 20</span>}
+                {showEma50  && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-blue-400"></span>EMA 50</span>}
+                {showEma200 && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-rose-400"></span>EMA 200</span>}
                 {showVwap && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-purple-500"></span>VWAP</span>}
                 {showAvwapPL && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-orange-500"></span>AVWAP (Period Low)</span>}
                 {showAvwapSL && <span className="flex items-center gap-1"><span className="inline-block w-6 h-0.5 bg-cyan-500"></span>AVWAP (Swing Low)</span>}
@@ -771,12 +880,13 @@ export default function StockDetail() {
                       tickLine={false} axisLine={false} orientation="right" />
                     <RechartsTooltip content={<PriceTooltip />} />
 
-                    {/* Candle bars */}
-                    <Bar dataKey="bodyEnd" barSize={6}>
-                      {chartData.map((entry, i) => (
-                        <Cell key={`c-${i}`} fill={entry.isBullish ? "rgb(34,197,94)" : "rgb(239,68,68)"} />
-                      ))}
-                    </Bar>
+                    {/* Proper OHLC candlesticks with wicks */}
+                    <Customized component={CandlestickLayer} />
+
+                    {/* EMA overlays */}
+                    {showEma20  && <Line type="monotone" dataKey="ema20"  stroke="#eab308" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
+                    {showEma50  && <Line type="monotone" dataKey="ema50"  stroke="#3b82f6" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
+                    {showEma200 && <Line type="monotone" dataKey="ema200" stroke="#f43f5e" dot={false} strokeWidth={2}   activeDot={false} connectNulls />}
 
                     {/* VWAP bands (±2σ) */}
                     {showBands && showVwap && (
@@ -804,6 +914,29 @@ export default function StockDetail() {
                     )}
                   </ComposedChart>
                 </ResponsiveContainer>
+              </div>
+              {/* Volume sub-chart */}
+              <div className="h-[72px] w-full mt-1">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={chartData} margin={{ top: 0, right: 30, left: 10, bottom: 0 }}>
+                    <XAxis dataKey="dateStr" hide />
+                    <YAxis hide />
+                    <RechartsTooltip
+                      content={({ active, payload, label }) => active && payload?.length ? (
+                        <div className="bg-popover border border-border px-2 py-1 rounded text-xs font-mono">
+                          <p className="text-muted-foreground">{label}</p>
+                          <p>Vol: {fmtVol(payload[0]?.value as number)}</p>
+                        </div>
+                      ) : null}
+                    />
+                    <Bar dataKey="volume" maxBarSize={10}>
+                      {chartData.map((d, i) => (
+                        <Cell key={i} fill={d.isBullish ? "rgba(34,197,94,0.55)" : "rgba(239,68,68,0.55)"} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+                <p className="text-[9px] text-muted-foreground text-right pr-8 -mt-1">Volume</p>
               </div>
             </CardContent>
           </Card>
