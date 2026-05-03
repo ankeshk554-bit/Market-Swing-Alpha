@@ -5,7 +5,7 @@ import { z } from "zod/v4";
 import { ListStocksQueryParams, GetStockParams, GetStockQueryParams } from "@workspace/api-zod";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 import { getOrFetchStock, refreshStockData } from "../lib/dataRefresher.js";
-import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
+import { fetchHistoricalBars, fetchFundamentals } from "../lib/yahooFetcher.js";
 import { computeAllIndicators, computeCumulativeVWAP, computeAVWAP, computeOrderFlow, computeVolumeProfile } from "../lib/indicators.js";
 import { detectSignals, computeSupportResistance } from "../lib/signalDetector.js";
 
@@ -275,6 +275,113 @@ router.get("/stocks/:symbol/quick", async (req, res) => {
     low52w: quote?.fiftyTwoWeekLow ?? null,
     history: bars,
     indicators,
+  });
+});
+
+// GET /api/stocks/:symbol/reverse-dcf
+// Solves for the implied EPS/FCF growth rate baked into the current market price.
+router.get("/stocks/:symbol/reverse-dcf", async (req, res) => {
+  const symbol = (req.params.symbol ?? "").toUpperCase().trim();
+  if (!symbol) { res.status(400).json({ error: "Symbol required" }); return; }
+
+  const r      = Math.max(0.05, Math.min(0.30, parseFloat((req.query.discountRate   as string) ?? "0.12")));
+  const gT     = Math.max(0.00, Math.min(0.10, parseFloat((req.query.terminalGrowth as string) ?? "0.04")));
+  const years  = Math.max(5,    Math.min(20,   parseInt  ((req.query.years          as string) ?? "10", 10)));
+
+  const universeEntry = STOCK_UNIVERSE.find(s => s.symbol === symbol);
+  const yahooSym      = universeEntry?.yahooSymbol ?? `${symbol}.NS`;
+
+  const fund = await fetchFundamentals(yahooSym);
+  if (!fund?.currentPrice) {
+    res.status(422).json({ error: `Fundamental data unavailable for ${symbol}. Try a different symbol.` });
+    return;
+  }
+
+  const { currentPrice, trailingEps, freeCashflow, sharesOutstanding } = fund;
+
+  // Choose base: trailingEps preferred, else FCF per share
+  const baseEarnings: number | null =
+    (trailingEps != null && trailingEps > 0) ? trailingEps :
+    (freeCashflow != null && sharesOutstanding != null && sharesOutstanding > 0)
+      ? freeCashflow / sharesOutstanding
+      : null;
+
+  if (!baseEarnings || baseEarnings <= 0) {
+    res.status(422).json({ error: `No positive EPS or free cash flow data available for ${symbol}.` });
+    return;
+  }
+
+  // Two-stage DCF: n years of growth g, then Gordon-Growth terminal value
+  const eps0 = baseEarnings; // capture non-null after guard
+  function dcfValue(g: number): number {
+    let pv = 0;
+    for (let t = 1; t <= years; t++) {
+      pv += eps0 * Math.pow(1 + g, t) / Math.pow(1 + r, t);
+    }
+    if (r <= gT) return Infinity;
+    const epsN = eps0 * Math.pow(1 + g, years);
+    const tv   = epsN * (1 + gT) / (r - gT);
+    pv += tv / Math.pow(1 + r, years);
+    return pv;
+  }
+
+  // Bisection: find g where dcfValue(g) = currentPrice
+  let impliedGrowthPct: number | null = null;
+  const lo0 = -0.50, hi0 = 2.00;
+  if (dcfValue(lo0) <= currentPrice && dcfValue(hi0) >= currentPrice) {
+    let lo = lo0, hi = hi0;
+    for (let i = 0; i < 120; i++) {
+      const mid = (lo + hi) / 2;
+      if (dcfValue(mid) < currentPrice) lo = mid; else hi = mid;
+    }
+    impliedGrowthPct = parseFloat(((lo + hi) / 2 * 100).toFixed(2));
+  } else if (dcfValue(hi0) < currentPrice) {
+    impliedGrowthPct = null; // market prices in > 200% growth — DCF breaks down
+  } else {
+    impliedGrowthPct = parseFloat((lo0 * 100).toFixed(2)); // stock is very cheap even with shrinkage
+  }
+
+  // Scenario table
+  const SCENARIOS = [
+    { label: "Bear",        growth: 0.05, color: "rose"    },
+    { label: "Base",        growth: 0.10, color: "amber"   },
+    { label: "Growth",      growth: 0.15, color: "emerald" },
+    { label: "Bull",        growth: 0.20, color: "violet"  },
+    { label: "Hyper",       growth: 0.30, color: "cyan"    },
+  ];
+  const scenarios = SCENARIOS.map(s => ({
+    label:     s.label,
+    color:     s.color,
+    growthPct: s.growth * 100,
+    fairValue: parseFloat(dcfValue(s.growth).toFixed(2)),
+    upsidePct: parseFloat(((dcfValue(s.growth) - currentPrice) / currentPrice * 100).toFixed(1)),
+  }));
+
+  res.json({
+    symbol,
+    name:             universeEntry?.name ?? symbol,
+    currentPrice,
+    baseEarnings:     parseFloat(baseEarnings.toFixed(2)),
+    earningsType:     (trailingEps != null && trailingEps > 0) ? "EPS" : "FCF/share",
+    impliedGrowthPct,
+    discountRatePct:  r   * 100,
+    terminalGrowthPct: gT * 100,
+    years,
+    scenarios,
+    fundamentals: {
+      trailingEps:    fund.trailingEps,
+      forwardEps:     fund.forwardEps,
+      trailingPE:     fund.trailingPE,
+      forwardPE:      fund.forwardPE,
+      pegRatio:       fund.pegRatio,
+      returnOnEquity: fund.returnOnEquity,
+      debtToEquity:   fund.debtToEquity,
+      revenueGrowth:  fund.revenueGrowth,
+      earningsGrowth: fund.earningsGrowth,
+      targetMeanPrice: fund.targetMeanPrice,
+      bookValue:      fund.bookValue,
+      priceToBook:    fund.priceToBook,
+    },
   });
 });
 

@@ -14,7 +14,7 @@ import { RiskOverlay } from "@/components/risk-overlay";
 import {
   BookmarkPlus, Loader2, ArrowLeft, ExternalLink,
   Newspaper, Clock, Activity, BarChart3, TrendingUp, TrendingDown, Minus,
-  Wifi, WifiOff, Radio, ShoppingCart,
+  Wifi, WifiOff, Radio, ShoppingCart, Calculator, RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "wouter";
@@ -281,6 +281,216 @@ function QuickStockView({ symbol, quick }: {
         defaultSide={orderSide}
       />
     </div>
+  );
+}
+
+// ─── Reverse DCF Types ────────────────────────────────────────────────────────
+
+interface DcfScenario {
+  label: string; color: string; growthPct: number; fairValue: number; upsidePct: number;
+}
+interface DcfResult {
+  symbol: string; currentPrice: number; baseEarnings: number; earningsType: string;
+  impliedGrowthPct: number | null;
+  discountRatePct: number; terminalGrowthPct: number; years: number;
+  scenarios: DcfScenario[];
+  fundamentals: {
+    trailingEps: number | null; forwardEps: number | null;
+    trailingPE: number | null; forwardPE: number | null;
+    pegRatio: number | null; returnOnEquity: number | null;
+    debtToEquity: number | null; revenueGrowth: number | null;
+    earningsGrowth: number | null; targetMeanPrice: number | null;
+    bookValue: number | null; priceToBook: number | null;
+  };
+}
+
+// ─── Reverse DCF Card ─────────────────────────────────────────────────────────
+
+function ReverseDcfCard({ symbol }: { symbol: string }) {
+  const [discountRate,   setDiscountRate  ] = useState("0.12");
+  const [terminalGrowth, setTerminalGrowth] = useState("0.04");
+  const [years,          setYears         ] = useState("10");
+
+  const { data, isLoading, isError, refetch, isFetching } = useQuery<DcfResult>({
+    queryKey: ["reverse-dcf", symbol, discountRate, terminalGrowth, years],
+    queryFn: async () => {
+      const r = await fetch(
+        `${BASE}/api/stocks/${symbol}/reverse-dcf?discountRate=${discountRate}&terminalGrowth=${terminalGrowth}&years=${years}`
+      );
+      if (!r.ok) {
+        const e = await r.json().catch(() => ({}));
+        throw new Error(e.error ?? "Failed to fetch DCF data");
+      }
+      return r.json();
+    },
+    enabled: !!symbol,
+    staleTime: 20 * 60 * 1000,
+    retry: false,
+  });
+
+  const g = data?.impliedGrowthPct ?? null;
+  const gColor = g == null        ? "text-muted-foreground"
+               : g >= 25         ? "text-rose-400"
+               : g >= 15         ? "text-amber-400"
+               : g >= 8          ? "text-emerald-400"
+               : g >= 0          ? "text-cyan-400"
+               :                   "text-violet-400";
+  const gLabel = g == null        ? "Not determinable"
+               : g >= 25         ? "Very high expectations — high risk"
+               : g >= 15         ? "Elevated growth priced in"
+               : g >= 8          ? "Reasonable growth priced in"
+               : g >= 0          ? "Low growth priced in — potential value"
+               :                   "Shrinkage priced in — deeply cheap or value trap";
+
+  const fmtRoe = (v: number | null) => v != null ? `${(v * 100).toFixed(1)}%` : "—";
+  const fmtPct = (v: number | null) => v != null ? `${(v * 100).toFixed(1)}%` : "—";
+
+  const scenarioColorMap: Record<string, string> = {
+    rose:    "text-rose-400",
+    amber:   "text-amber-400",
+    emerald: "text-emerald-400",
+    violet:  "text-violet-400",
+    cyan:    "text-cyan-400",
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-2 border-b">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Calculator className="h-4 w-4 text-violet-400" />
+            <span className="font-semibold text-base">Reverse DCF</span>
+            <span className="text-[10px] text-muted-foreground/60 font-normal">What growth is the market pricing in?</span>
+          </div>
+          <button onClick={() => refetch()} disabled={isFetching} className="text-muted-foreground hover:text-foreground transition-colors">
+            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+      </CardHeader>
+
+      <CardContent className="pt-4 space-y-4">
+        {/* Param controls */}
+        <div className="flex gap-2 flex-wrap">
+          {[
+            { label: "Discount",  val: discountRate,   set: setDiscountRate,   opts: [["10%","0.10"],["12%","0.12"],["15%","0.15"],["18%","0.18"]] },
+            { label: "Terminal",  val: terminalGrowth, set: setTerminalGrowth, opts: [["3%","0.03"],["4%","0.04"],["5%","0.05"]] },
+            { label: "Years",     val: years,          set: setYears,          opts: [["7","7"],["10","10"],["15","15"]] },
+          ].map(p => (
+            <div key={p.label} className="flex items-center gap-1">
+              <span className="text-[10px] text-muted-foreground">{p.label}</span>
+              <select
+                value={p.val}
+                onChange={e => p.set(e.target.value)}
+                className="text-[10px] rounded border border-border bg-card px-1 py-0.5 text-foreground focus:outline-none cursor-pointer"
+              >
+                {p.opts.map(([label, value]) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+
+        {isLoading ? (
+          <div className="space-y-2">
+            {[...Array(4)].map((_, i) => <Skeleton key={i} className="h-8 w-full" />)}
+          </div>
+        ) : isError || !data ? (
+          <div className="rounded-lg border border-dashed border-amber-700/40 bg-amber-950/10 p-4 text-center">
+            <p className="text-sm text-amber-300">Fundamental data not available</p>
+            <p className="text-[11px] text-muted-foreground mt-1">Yahoo Finance may not have EPS or FCF data for this stock</p>
+          </div>
+        ) : (
+          <>
+            {/* Main implied growth result */}
+            <div className="rounded-lg border bg-muted/20 p-4">
+              <p className="text-[10px] text-muted-foreground mb-1">Implied Annual {data.earningsType} Growth ({data.years}yr horizon)</p>
+              <div className="flex items-baseline gap-2 mb-2">
+                <span className={`text-3xl font-bold tabular-nums ${gColor}`}>
+                  {g != null ? `${g > 0 ? "+" : ""}${g.toFixed(1)}%` : "N/A"}
+                </span>
+                <span className="text-[10px] text-muted-foreground">per year</span>
+              </div>
+              {/* Gauge bar — scaled 0–30% */}
+              <div className="h-2 w-full rounded-full bg-muted/40 overflow-hidden mb-2">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    g == null ? "bg-muted" : g >= 25 ? "bg-rose-500" : g >= 15 ? "bg-amber-500" : g >= 8 ? "bg-emerald-500" : "bg-cyan-500"
+                  }`}
+                  style={{ width: g != null ? `${Math.min(100, Math.max(0, (g / 30) * 100))}%` : "0%" }}
+                />
+              </div>
+              <p className={`text-[11px] ${gColor}`}>{gLabel}</p>
+              <p className="text-[10px] text-muted-foreground/50 mt-1">
+                Base {data.earningsType}: ₹{data.baseEarnings.toFixed(2)} · Discount: {data.discountRatePct}% · Terminal: {data.terminalGrowthPct}%
+              </p>
+            </div>
+
+            {/* Scenario table */}
+            <div>
+              <p className="text-[10px] text-muted-foreground font-medium mb-2">Fair Value at Different Growth Assumptions</p>
+              <div className="rounded-lg border overflow-hidden">
+                <div className="grid grid-cols-3 bg-muted/30 px-3 py-1.5 text-[9px] text-muted-foreground font-medium">
+                  <span>Scenario</span>
+                  <span className="text-right">Fair Value</span>
+                  <span className="text-right">vs Current</span>
+                </div>
+                <div className="divide-y divide-border">
+                  {data.scenarios.map(s => {
+                    const isActive = g != null && Math.abs(s.growthPct - g) < 5;
+                    return (
+                      <div key={s.label}
+                        className={`grid grid-cols-3 px-3 py-2 ${isActive ? "bg-violet-950/20" : "hover:bg-muted/10"} transition-colors`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className={`text-[10px] font-medium ${scenarioColorMap[s.color]}`}>{s.label}</span>
+                          <span className="text-[9px] text-muted-foreground/60">{s.growthPct}%</span>
+                        </div>
+                        <span className="text-right text-xs font-mono">₹{s.fairValue.toLocaleString("en-IN", { maximumFractionDigits: 0 })}</span>
+                        <span className={`text-right text-xs font-medium tabular-nums ${s.upsidePct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                          {s.upsidePct > 0 ? "+" : ""}{s.upsidePct.toFixed(1)}%
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Fundamentals strip */}
+            <div className="space-y-1.5 border-t pt-3">
+              <p className="text-[10px] text-muted-foreground font-medium">Key Fundamentals</p>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
+                {[
+                  { label: "Trailing EPS",  val: data.fundamentals.trailingEps    != null ? `₹${data.fundamentals.trailingEps.toFixed(2)}`        : "—" },
+                  { label: "Forward EPS",   val: data.fundamentals.forwardEps     != null ? `₹${data.fundamentals.forwardEps.toFixed(2)}`         : "—" },
+                  { label: "Trailing P/E",  val: data.fundamentals.trailingPE     != null ? `${data.fundamentals.trailingPE.toFixed(1)}x`         : "—" },
+                  { label: "Forward P/E",   val: data.fundamentals.forwardPE      != null ? `${data.fundamentals.forwardPE.toFixed(1)}x`          : "—" },
+                  { label: "PEG Ratio",     val: data.fundamentals.pegRatio       != null ? `${data.fundamentals.pegRatio.toFixed(2)}`            : "—" },
+                  { label: "ROE",           val: fmtRoe(data.fundamentals.returnOnEquity) },
+                  { label: "Debt/Equity",   val: data.fundamentals.debtToEquity   != null ? `${data.fundamentals.debtToEquity.toFixed(2)}x`       : "—" },
+                  { label: "Rev Growth",    val: fmtPct(data.fundamentals.revenueGrowth)  },
+                  { label: "P/B Ratio",     val: data.fundamentals.priceToBook    != null ? `${data.fundamentals.priceToBook.toFixed(2)}x`        : "—" },
+                  { label: "Analyst Target",val: data.fundamentals.targetMeanPrice != null
+                      ? `₹${data.fundamentals.targetMeanPrice.toFixed(0)} (${((data.fundamentals.targetMeanPrice - data.currentPrice) / data.currentPrice * 100).toFixed(1)}%)` : "—" },
+                ].map(({ label, val }) => (
+                  <div key={label} className="flex justify-between items-baseline gap-1">
+                    <span className="text-[10px] text-muted-foreground shrink-0">{label}</span>
+                    <span className="text-[10px] font-mono text-right truncate">{val}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Disclaimer */}
+            <p className="text-[9px] text-muted-foreground/40 leading-relaxed">
+              DCF uses two-stage model: {data.years}yr high-growth phase + Gordon Growth terminal value.
+              Results are highly sensitive to discount and terminal growth rate assumptions.
+            </p>
+          </>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -986,6 +1196,9 @@ export default function StockDetail() {
               ))}
             </CardContent>
           </Card>
+
+          {/* Reverse DCF Valuation */}
+          <ReverseDcfCard symbol={stock.symbol} />
         </div>
       </div>
 

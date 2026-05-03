@@ -72,6 +72,57 @@ export async function fetchHistoricalBars(yahooSymbol: string, period: "1mo" | "
   }
 }
 
+export interface FundamentalsData {
+  currentPrice: number;
+  trailingEps:      number | null;
+  forwardEps:       number | null;
+  sharesOutstanding: number | null;
+  freeCashflow:     number | null;
+  trailingPE:       number | null;
+  forwardPE:        number | null;
+  pegRatio:         number | null;
+  returnOnEquity:   number | null;
+  debtToEquity:     number | null;
+  revenueGrowth:    number | null;
+  earningsGrowth:   number | null;
+  targetMeanPrice:  number | null;
+  bookValue:        number | null;
+  priceToBook:      number | null;
+}
+
+export async function fetchFundamentals(yahooSymbol: string): Promise<FundamentalsData | null> {
+  try {
+    const result = await yahooFinance.quoteSummary(yahooSymbol, {
+      modules: ["financialData", "defaultKeyStatistics"] as any,
+    });
+    const fd = (result as any).financialData;
+    const ks = (result as any).defaultKeyStatistics;
+    if (!fd && !ks) return null;
+    const currentPrice: number = fd?.currentPrice ?? 0;
+    if (!currentPrice) return null;
+    return {
+      currentPrice,
+      trailingEps:      ks?.trailingEps      ?? null,
+      forwardEps:       ks?.forwardEps       ?? null,
+      sharesOutstanding: ks?.sharesOutstanding ?? null,
+      freeCashflow:     fd?.freeCashflow     ?? null,
+      trailingPE:       ks?.trailingPE       ?? null,
+      forwardPE:        ks?.forwardPE        ?? null,
+      pegRatio:         ks?.pegRatio         ?? null,
+      returnOnEquity:   fd?.returnOnEquity   ?? null,
+      debtToEquity:     fd?.debtToEquity     ?? null,
+      revenueGrowth:    fd?.revenueGrowth    ?? null,
+      earningsGrowth:   fd?.earningsGrowth   ?? null,
+      targetMeanPrice:  fd?.targetMeanPrice  ?? null,
+      bookValue:        ks?.bookValue        ?? null,
+      priceToBook:      ks?.priceToBook      ?? null,
+    };
+  } catch (err) {
+    logger.warn({ yahooSymbol, err }, "Failed to fetch fundamentals");
+    return null;
+  }
+}
+
 function getPeriodStart(period: string): string {
   const now = new Date();
   switch (period) {
