@@ -297,11 +297,6 @@ export default function Watchlist() {
 
             {/* Controls */}
             <div className="flex items-center gap-2 shrink-0">
-              {permission === "default" && (
-                <Button size="sm" onClick={requestPermission} className="bg-amber-500 hover:bg-amber-600 text-black">
-                  <Bell className="mr-2 h-3.5 w-3.5" />Enable Alerts
-                </Button>
-              )}
               {permission === "granted" && (
                 <Button
                   size="sm"

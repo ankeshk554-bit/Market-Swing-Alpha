@@ -28,7 +28,7 @@ function WatchButton({ symbol }: { symbol: string }) {
     <Button
       variant="ghost"
       size="icon"
-      className={`h-7 w-7 ${watched ? "text-primary" : "text-muted-foreground hover:text-primary"}`}
+      className={`h-7 w-7 ${watched ? "text-emerald-500" : "text-muted-foreground hover:text-emerald-500"}`}
       onClick={e => { e.preventDefault(); e.stopPropagation(); addMutation.mutate({ data: { symbol, exchange: "NSE" } }); }}
       disabled={addMutation.isPending || watched}
       title={watched ? "In watchlist" : "Add to watchlist"}
