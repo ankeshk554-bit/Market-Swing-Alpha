@@ -4,7 +4,7 @@ import { ThemeToggle } from "./theme-toggle";
 import { UniversalSearch } from "./universal-search";
 import {
   Activity, BarChart2, Filter, List, Star, Bell,
-  FlaskConical, Wallet, Trophy, Newspaper, BookOpen, LayoutDashboard, ClipboardList, Settings2, Zap, LayoutTemplate,
+  FlaskConical, Wallet, Trophy, Newspaper, BookOpen, LayoutDashboard, ClipboardList, Settings2, Zap, LayoutTemplate, Layers,
 } from "lucide-react";
 
 interface SidebarProps {
@@ -20,6 +20,7 @@ export function Sidebar({ className }: SidebarProps) {
     { href: "/screener", label: "Screener", icon: Filter },
     { href: "/stocks", label: "Stocks", icon: List },
     { href: "/heatmap", label: "Heat Map", icon: LayoutTemplate },
+    { href: "/options", label: "Options Chain", icon: Layers },
     { href: "/watchlist", label: "Watchlist", icon: BarChart2 },
     { href: "/positions", label: "Live Positions", icon: LayoutDashboard },
     { href: "/orders", label: "Order Book", icon: ClipboardList },

@@ -16,6 +16,7 @@ import journalRouter from "./journal.js";
 import searchRouter from "./search.js";
 import settingsRouter from "./settings.js";
 import autotradeRouter from "./autotrade.js";
+import optionsRouter from "./options.js";
 
 const router: IRouter = Router();
 
@@ -36,5 +37,6 @@ router.use(journalRouter);
 router.use(searchRouter);
 router.use(settingsRouter);
 router.use(autotradeRouter);
+router.use(optionsRouter);
 
 export default router;

@@ -123,6 +123,71 @@ export async function fetchFundamentals(yahooSymbol: string): Promise<Fundamenta
   }
 }
 
+// ─── Options Chain ────────────────────────────────────────────────────────────
+
+export interface OptionLeg {
+  strike:            number;
+  lastPrice:         number;
+  bid:               number;
+  ask:               number;
+  volume:            number;
+  openInterest:      number;
+  impliedVolatility: number;
+  inTheMoney:        boolean;
+  change:            number;
+  percentChange:     number;
+}
+
+export interface OptionsResult {
+  spot:             number;
+  expirationDates:  number[];   // unix timestamps
+  calls:            OptionLeg[];
+  puts:             OptionLeg[];
+}
+
+export async function fetchOptions(
+  yahooSymbol: string,
+  expiryDate?: Date,
+): Promise<OptionsResult | null> {
+  try {
+    const opts: Record<string, unknown> = {};
+    if (expiryDate) opts.date = expiryDate;
+    const raw = await (yahooFinance as any).options(yahooSymbol, opts);
+
+    const spot: number = raw.quote?.regularMarketPrice ?? 0;
+    const expirationDates: number[] = (raw.expirationDates ?? []).map((d: unknown) =>
+      typeof d === "number" ? d :
+      d instanceof Date ? Math.floor(d.getTime() / 1000) : 0
+    ).filter(Boolean);
+
+    const chain = raw.options?.[0];
+    if (!chain) return { spot, expirationDates, calls: [], puts: [] };
+
+    const mapLeg = (c: any): OptionLeg => ({
+      strike:            c.strike            ?? 0,
+      lastPrice:         c.lastPrice         ?? 0,
+      bid:               c.bid               ?? 0,
+      ask:               c.ask               ?? 0,
+      volume:            c.volume            ?? 0,
+      openInterest:      c.openInterest      ?? 0,
+      impliedVolatility: c.impliedVolatility ?? 0,
+      inTheMoney:        c.inTheMoney        ?? false,
+      change:            c.change            ?? 0,
+      percentChange:     c.percentChange     ?? 0,
+    });
+
+    return {
+      spot,
+      expirationDates,
+      calls: (chain.calls ?? []).map(mapLeg),
+      puts:  (chain.puts  ?? []).map(mapLeg),
+    };
+  } catch (err) {
+    logger.warn({ yahooSymbol, err }, "Failed to fetch options chain");
+    return null;
+  }
+}
+
 function getPeriodStart(period: string): string {
   const now = new Date();
   switch (period) {
