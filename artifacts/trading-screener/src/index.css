@@ -195,6 +195,60 @@
   --chart-5: 270 100% 60%;
 }
 
+.amoled {
+  --button-outline: rgba(255,255,255, .08);
+  --badge-outline: rgba(255,255,255, .04);
+
+  --opaque-button-border-intensity: 11;
+  --elevate-1: rgba(255,255,255, .02);
+  --elevate-2: rgba(255,255,255, .05);
+
+  --background: 0 0% 0%;
+  --foreground: 0 0% 96%;
+
+  --card: 0 0% 4%;
+  --card-foreground: 0 0% 96%;
+  --card-border: 0 0% 10%;
+
+  --popover: 0 0% 4%;
+  --popover-foreground: 0 0% 96%;
+  --popover-border: 0 0% 10%;
+
+  --primary: 190 100% 46%;
+  --primary-foreground: 0 0% 100%;
+
+  --secondary: 0 0% 10%;
+  --secondary-foreground: 0 0% 96%;
+
+  --muted: 0 0% 10%;
+  --muted-foreground: 0 0% 68%;
+
+  --accent: 0 0% 10%;
+  --accent-foreground: 0 0% 96%;
+
+  --destructive: 0 90% 58%;
+  --destructive-foreground: 0 0% 100%;
+
+  --border: 0 0% 10%;
+  --input: 0 0% 10%;
+  --ring: 190 100% 46%;
+
+  --sidebar: 0 0% 4%;
+  --sidebar-foreground: 0 0% 96%;
+  --sidebar-border: 0 0% 10%;
+  --sidebar-primary: 190 100% 46%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-accent: 0 0% 10%;
+  --sidebar-accent-foreground: 0 0% 96%;
+  --sidebar-ring: 190 100% 46%;
+
+  --chart-1: 190 100% 46%;
+  --chart-2: 45 100% 50%;
+  --chart-3: 147 100% 46%;
+  --chart-4: 0 100% 60%;
+  --chart-5: 270 100% 60%;
+}
+
 @layer base {
   * {
     @apply border-border;
