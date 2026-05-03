@@ -7,6 +7,7 @@ import { DailyPnlWidget } from "@/components/daily-pnl-widget";
 import { Link } from "wouter";
 import { MarketRegimeBanner } from "@/components/market-regime-banner";
 import { PnlAttributionChart } from "@/components/pnl-attribution-chart";
+import { SectorRotationHeatmap } from "@/components/sector-rotation-heatmap";
 
 function formatPrice(price: number) {
   return new Intl.NumberFormat("en-IN", {
@@ -145,6 +146,9 @@ export default function Home() {
 
       {/* P&L Attribution */}
       <PnlAttributionChart />
+
+      {/* Sector Rotation */}
+      <SectorRotationHeatmap />
     </div>
   );
 }

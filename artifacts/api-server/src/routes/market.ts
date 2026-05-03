@@ -242,4 +242,82 @@ router.get("/market/regime", async (_req, res) => {
   }
 });
 
+// ─── Sector Rotation Cache ────────────────────────────────────────────────────
+
+interface SectorEntry {
+  sector: string;
+  emoji: string;
+  ret1w: number;
+  ret1m: number;
+  ret3m: number;
+  momentum: number;
+  phase: "Leading" | "Improving" | "Weakening" | "Lagging";
+  stockCount: number;
+}
+
+let sectorRotCache: { data: SectorEntry[]; expiresAt: number } | null = null;
+const SECTOR_ROT_TTL = 20 * 60 * 1000; // 20 min
+
+const SECTOR_CONFIG: { sector: string; emoji: string; symbols: string[] }[] = [
+  { sector: "Banking",  emoji: "🏦", symbols: ["HDFCBANK.NS", "ICICIBANK.NS", "SBIN.NS", "AXISBANK.NS", "KOTAKBANK.NS"] },
+  { sector: "IT",       emoji: "💻", symbols: ["TCS.NS", "INFY.NS", "HCLTECH.NS", "WIPRO.NS", "TECHM.NS"] },
+  { sector: "Energy",   emoji: "⚡", symbols: ["RELIANCE.NS", "ONGC.NS", "NTPC.NS", "POWERGRID.NS"] },
+  { sector: "Auto",     emoji: "🚗", symbols: ["MARUTI.NS", "TATAMOTORS.NS", "BAJAJ-AUTO.NS", "TVSMOTOR.NS"] },
+  { sector: "Pharma",   emoji: "💊", symbols: ["SUNPHARMA.NS", "DRREDDY.NS", "CIPLA.NS", "DIVISLAB.NS"] },
+  { sector: "FMCG",     emoji: "🛒", symbols: ["HINDUNILVR.NS", "ITC.NS", "NESTLEIND.NS", "BRITANNIA.NS"] },
+  { sector: "Metals",   emoji: "🔩", symbols: ["TATASTEEL.NS", "HINDALCO.NS", "JSWSTEEL.NS", "COALINDIA.NS"] },
+  { sector: "NBFC",     emoji: "💳", symbols: ["BAJFINANCE.NS", "BAJAJFINSV.NS", "CHOLAFIN.NS", "MUTHOOTFIN.NS"] },
+  { sector: "Telecom",  emoji: "📡", symbols: ["BHARTIARTL.NS", "IDEA.NS", "TATACOMM.NS"] },
+  { sector: "Infra",    emoji: "🏗️", symbols: ["LT.NS", "ADANIPORTS.NS", "ADANIGREEN.NS", "IRB.NS"] },
+];
+
+// GET /api/market/sector-rotation
+router.get("/market/sector-rotation", async (_req, res) => {
+  if (sectorRotCache && Date.now() < sectorRotCache.expiresAt) {
+    res.json({ sectors: sectorRotCache.data, cached: true, asOf: new Date(sectorRotCache.expiresAt - SECTOR_ROT_TTL).toISOString() });
+    return;
+  }
+
+  const results = await Promise.all(
+    SECTOR_CONFIG.map(async ({ sector, emoji, symbols }) => {
+      const barArrays = await Promise.all(
+        symbols.map(sym => fetchHistoricalBars(sym, "3mo").catch((): Awaited<ReturnType<typeof fetchHistoricalBars>> => []))
+      );
+      const valid = barArrays.filter(b => b.length >= 22);
+      if (valid.length === 0) return null;
+
+      const rets = valid.map(bars => {
+        const last = bars[bars.length - 1].close;
+        const p1w  = bars.length >= 6  ? bars[bars.length - 6].close  : bars[0].close;
+        const p1m  = bars.length >= 22 ? bars[bars.length - 22].close : bars[0].close;
+        const p3m  = bars[0].close;
+        return {
+          ret1w: (last - p1w) / p1w * 100,
+          ret1m: (last - p1m) / p1m * 100,
+          ret3m: (last - p3m) / p3m * 100,
+        };
+      });
+
+      const avg = (vals: number[]) => vals.reduce((a, b) => a + b, 0) / vals.length;
+      const ret1w    = parseFloat(avg(rets.map(r => r.ret1w)).toFixed(2));
+      const ret1m    = parseFloat(avg(rets.map(r => r.ret1m)).toFixed(2));
+      const ret3m    = parseFloat(avg(rets.map(r => r.ret3m)).toFixed(2));
+      const momentum = parseFloat((ret1w * 0.5 + ret1m * 0.5).toFixed(2));
+      const phase: SectorEntry["phase"] =
+        ret1w >= 0 && ret1m >= 0 ? "Leading"   :
+        ret1w >= 0 && ret1m <  0 ? "Improving" :
+        ret1w <  0 && ret1m >= 0 ? "Weakening" : "Lagging";
+
+      return { sector, emoji, ret1w, ret1m, ret3m, momentum, phase, stockCount: valid.length } satisfies SectorEntry;
+    })
+  );
+
+  const data = results
+    .filter((r): r is SectorEntry => r !== null)
+    .sort((a, b) => b.momentum - a.momentum);
+
+  sectorRotCache = { data, expiresAt: Date.now() + SECTOR_ROT_TTL };
+  res.json({ sectors: data, cached: false, asOf: new Date().toISOString() });
+});
+
 export default router;
