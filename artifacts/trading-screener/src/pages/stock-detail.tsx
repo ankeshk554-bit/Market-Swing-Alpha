@@ -718,7 +718,7 @@ export default function StockDetail() {
   const [showSR, setShowSR] = useState(true);
   const [orderOpen, setOrderOpen] = useState(false);
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
-  const tradingViewSymbol = useMemo(() => `${symbol}:NSE`, [symbol]);
+  const tradingViewSymbol = useMemo(() => `NSE:${symbol}`, [symbol]);
 
   const { data, isLoading, isError } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol, retry: false } as any });
   const addToWatchlistMutation = useAddToWatchlist();
