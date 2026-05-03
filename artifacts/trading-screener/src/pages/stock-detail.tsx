@@ -1267,32 +1267,6 @@ export default function StockDetail() {
         {/* ── Right Sidebar ─────────────────────────────────────────────── */}
         <div className="space-y-6">
 
-          <Card>
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between gap-3">
-                <CardTitle className="text-base">TradingView</CardTitle>
-                <a
-                  href={`https://in.tradingview.com/chart/?symbol=${encodeURIComponent(tradingViewSymbol)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs text-primary hover:underline inline-flex items-center gap-1"
-                >
-                  Open <ExternalLink className="h-3 w-3" />
-                </a>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-hidden rounded-lg border border-border bg-black">
-                <iframe
-                  title="TradingView chart"
-                  src={`https://s.tradingview.com/widgetembed/?symbol=${encodeURIComponent(tradingViewSymbol)}&interval=D&hidesidetoolbar=1&symboledit=1&saveimage=0&toolbarbg=f1f3f6&studies=[]&theme=dark&style=1&timezone=Asia%2FKolkata`}
-                  className="h-[320px] w-full"
-                  loading="lazy"
-                />
-              </div>
-            </CardContent>
-          </Card>
-
           {/* Key Levels */}
           <Card>
             <CardHeader><span className="font-semibold text-base">Key Levels</span></CardHeader>
