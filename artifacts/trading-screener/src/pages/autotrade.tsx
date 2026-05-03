@@ -920,6 +920,7 @@ interface BacktestResult {
   avgHoldingDays: number;
   maxDrawdownPct: number;
   profitFactor: number;
+  calmarRatio: number;
   stopLossCount: number;
   takeProfitCount: number;
   timeExitCount: number;
@@ -1253,6 +1254,43 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
                         </div>
                       ))}
                     </div>
+
+                    {/* Calmar Ratio — full-width highlighted banner */}
+                    {(() => {
+                      const c = result.calmarRatio;
+                      const isInf  = c >= 99;
+                      const label  = isInf ? "∞" : c.toFixed(2);
+                      const qual   = isInf    ? { text: "No drawdown — all trades profitable", color: "text-emerald-400", bar: "bg-emerald-500" }
+                                   : c >= 2   ? { text: "Excellent risk-adjusted return (≥2)", color: "text-emerald-400", bar: "bg-emerald-500" }
+                                   : c >= 1   ? { text: "Good risk-adjusted return (≥1)",      color: "text-emerald-300", bar: "bg-emerald-600" }
+                                   : c >= 0.5 ? { text: "Moderate — reward/risk acceptable",   color: "text-amber-400",   bar: "bg-amber-500"  }
+                                   : c >= 0   ? { text: "Weak — return barely covers drawdown", color: "text-orange-400",  bar: "bg-orange-500" }
+                                   :            { text: "Negative — strategy lost money",        color: "text-rose-400",    bar: "bg-rose-500"   };
+                      const pct = isInf ? 100 : Math.min(100, Math.max(0, (c / 3) * 100));
+                      return (
+                        <div
+                          className="rounded-lg border bg-card p-3 flex items-center gap-4"
+                          title="Calmar Ratio = Total Return ÷ |Max Drawdown|. Measures how much return you earn per unit of drawdown pain. Higher is better."
+                        >
+                          <div className="shrink-0">
+                            <p className="text-[10px] text-muted-foreground">Calmar Ratio</p>
+                            <p className={`text-2xl font-bold tabular-nums ${qual.color}`}>{label}</p>
+                          </div>
+                          <div className="flex-1 min-w-0 space-y-1.5">
+                            <p className="text-[11px] text-muted-foreground/80">{qual.text}</p>
+                            <div className="relative h-1.5 w-full rounded-full bg-muted/40 overflow-hidden">
+                              <div
+                                className={`absolute inset-y-0 left-0 rounded-full ${qual.bar}`}
+                                style={{ width: `${pct}%`, transition: "width 0.6s ease" }}
+                              />
+                            </div>
+                            <p className="text-[9px] text-muted-foreground/50">
+                              {result.totalPnlPct > 0 ? "+" : ""}{result.totalPnlPct}% return ÷ {Math.abs(result.maxDrawdownPct)}% drawdown
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* ── Equity Curve ── */}
                     {(() => {

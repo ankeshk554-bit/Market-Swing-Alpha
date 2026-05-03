@@ -780,6 +780,9 @@ function simulateBacktest(allBars: OHLCBar[], indArr: BarIndicators[], p: SimPar
     avgHoldingDays:  trades.length ? parseFloat((trades.reduce((s, t) => s + t.holdingDays, 0) / trades.length).toFixed(1)) : 0,
     maxDrawdownPct:  parseFloat(maxDrawdown.toFixed(2)),
     profitFactor,
+    calmarRatio: maxDrawdown < 0
+      ? parseFloat((totalPnl / Math.abs(maxDrawdown)).toFixed(2))
+      : totalPnl > 0 ? 99.99 : 0,
     stopLossCount:   trades.filter(t => t.exitReason === "Stop Loss").length,
     takeProfitCount: trades.filter(t => t.exitReason === "Take Profit").length,
     timeExitCount:   trades.filter(t => t.exitReason === "Time Exit").length,
