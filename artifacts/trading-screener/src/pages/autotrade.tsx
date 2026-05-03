@@ -918,6 +918,8 @@ interface BacktestResult {
   maxWinPct: number;
   maxLossPct: number;
   avgHoldingDays: number;
+  maxDrawdownPct: number;
+  profitFactor: number;
   stopLossCount: number;
   takeProfitCount: number;
   timeExitCount: number;
@@ -1199,14 +1201,52 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
                       {[
-                        { label: "Total Trades", value: result.totalTrades, sub: `${result.wins}W / ${result.losses}L`, color: "text-foreground" },
-                        { label: "Win Rate", value: `${result.winRate}%`, sub: result.winRate >= 50 ? "Above avg" : "Below avg", color: result.winRate >= 50 ? "text-emerald-400" : "text-rose-400" },
-                        { label: "Avg P&L / Trade", value: `${result.avgPnlPct > 0 ? "+" : ""}${result.avgPnlPct}%`, sub: `Best: +${result.maxWinPct}% / Worst: ${result.maxLossPct}%`, color: result.avgPnlPct >= 0 ? "text-emerald-400" : "text-rose-400" },
-                        { label: "Total Return", value: `${result.totalPnlPct > 0 ? "+" : ""}${result.totalPnlPct}%`, sub: `Avg hold: ${result.avgHoldingDays}d`, color: result.totalPnlPct >= 0 ? "text-emerald-400" : "text-rose-400" },
+                        {
+                          label: "Total Trades",
+                          value: String(result.totalTrades),
+                          sub: `${result.wins}W / ${result.losses}L`,
+                          color: "text-foreground",
+                          tip: null,
+                        },
+                        {
+                          label: "Win Rate",
+                          value: `${result.winRate}%`,
+                          sub: result.winRate >= 50 ? "Above 50% avg" : "Below 50% avg",
+                          color: result.winRate >= 50 ? "text-emerald-400" : "text-rose-400",
+                          tip: null,
+                        },
+                        {
+                          label: "Avg P&L / Trade",
+                          value: `${result.avgPnlPct > 0 ? "+" : ""}${result.avgPnlPct}%`,
+                          sub: `Best +${result.maxWinPct}% · Worst ${result.maxLossPct}%`,
+                          color: result.avgPnlPct >= 0 ? "text-emerald-400" : "text-rose-400",
+                          tip: null,
+                        },
+                        {
+                          label: "Total Return",
+                          value: `${result.totalPnlPct > 0 ? "+" : ""}${result.totalPnlPct}%`,
+                          sub: `Avg hold ${result.avgHoldingDays}d`,
+                          color: result.totalPnlPct >= 0 ? "text-emerald-400" : "text-rose-400",
+                          tip: null,
+                        },
+                        {
+                          label: "Max Drawdown",
+                          value: result.maxDrawdownPct === 0 ? "0%" : `${result.maxDrawdownPct.toFixed(2)}%`,
+                          sub: "Worst peak-to-trough drop",
+                          color: result.maxDrawdownPct < -5 ? "text-rose-400" : result.maxDrawdownPct < -2 ? "text-amber-400" : "text-emerald-400",
+                          tip: "Largest cumulative loss from a local peak before recovering",
+                        },
+                        {
+                          label: "Profit Factor",
+                          value: result.profitFactor >= 99 ? "∞" : String(result.profitFactor),
+                          sub: result.profitFactor >= 2 ? "Excellent (≥2)" : result.profitFactor >= 1.5 ? "Good (≥1.5)" : result.profitFactor >= 1 ? "Marginal (≥1)" : "Losing (<1)",
+                          color: result.profitFactor >= 2 ? "text-emerald-400" : result.profitFactor >= 1 ? "text-amber-400" : "text-rose-400",
+                          tip: "Gross winning P&L ÷ gross losing P&L — above 1.5 is generally good",
+                        },
                       ].map(s => (
-                        <div key={s.label} className="rounded-lg border bg-card p-2.5">
+                        <div key={s.label} className="rounded-lg border bg-card p-2.5" title={s.tip ?? undefined}>
                           <p className="text-[10px] text-muted-foreground mb-0.5">{s.label}</p>
                           <p className={`text-base font-bold ${s.color}`}>{s.value}</p>
                           <p className="text-[10px] text-muted-foreground/70 truncate">{s.sub}</p>

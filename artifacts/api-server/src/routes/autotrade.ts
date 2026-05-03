@@ -750,17 +750,36 @@ function simulateBacktest(allBars: OHLCBar[], indArr: BarIndicators[], p: SimPar
     }
   }
 
-  const wins = trades.filter(t => t.pnlPct > 0).length;
+  const wins   = trades.filter(t => t.pnlPct > 0).length;
   const losses = trades.filter(t => t.pnlPct <= 0).length;
   const totalPnl = parseFloat(trades.reduce((s, t) => s + t.pnlPct, 0).toFixed(2));
+
+  // Max drawdown: worst peak-to-trough cumulative P&L decline
+  let peak = 0, cumForDd = 0, maxDrawdown = 0;
+  for (const t of trades) {
+    cumForDd += t.pnlPct;
+    if (cumForDd > peak) peak = cumForDd;
+    const dd = cumForDd - peak;
+    if (dd < maxDrawdown) maxDrawdown = dd;
+  }
+
+  // Profit factor: gross winning P&L / gross losing P&L
+  const grossWins   = trades.filter(t => t.pnlPct > 0).reduce((s, t) => s + t.pnlPct, 0);
+  const grossLosses = trades.filter(t => t.pnlPct < 0).reduce((s, t) => s + Math.abs(t.pnlPct), 0);
+  const profitFactor = grossLosses > 0
+    ? parseFloat((grossWins / grossLosses).toFixed(2))
+    : grossWins > 0 ? 99.99 : 0;
+
   return {
     totalTrades: trades.length, wins, losses,
-    winRate:        trades.length ? parseFloat((wins / trades.length * 100).toFixed(1)) : 0,
-    totalPnlPct:    totalPnl,
-    avgPnlPct:      trades.length ? parseFloat((totalPnl / trades.length).toFixed(2)) : 0,
-    maxWinPct:      trades.length ? parseFloat(Math.max(...trades.map(t => t.pnlPct)).toFixed(2)) : 0,
-    maxLossPct:     trades.length ? parseFloat(Math.min(...trades.map(t => t.pnlPct)).toFixed(2)) : 0,
-    avgHoldingDays: trades.length ? parseFloat((trades.reduce((s, t) => s + t.holdingDays, 0) / trades.length).toFixed(1)) : 0,
+    winRate:         trades.length ? parseFloat((wins / trades.length * 100).toFixed(1)) : 0,
+    totalPnlPct:     totalPnl,
+    avgPnlPct:       trades.length ? parseFloat((totalPnl / trades.length).toFixed(2)) : 0,
+    maxWinPct:       trades.length ? parseFloat(Math.max(...trades.map(t => t.pnlPct)).toFixed(2)) : 0,
+    maxLossPct:      trades.length ? parseFloat(Math.min(...trades.map(t => t.pnlPct)).toFixed(2)) : 0,
+    avgHoldingDays:  trades.length ? parseFloat((trades.reduce((s, t) => s + t.holdingDays, 0) / trades.length).toFixed(1)) : 0,
+    maxDrawdownPct:  parseFloat(maxDrawdown.toFixed(2)),
+    profitFactor,
     stopLossCount:   trades.filter(t => t.exitReason === "Stop Loss").length,
     takeProfitCount: trades.filter(t => t.exitReason === "Take Profit").length,
     timeExitCount:   trades.filter(t => t.exitReason === "Time Exit").length,
