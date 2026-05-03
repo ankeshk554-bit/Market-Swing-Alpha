@@ -363,6 +363,26 @@ function QuickStockView({ symbol, quick }: {
         ))}
       </div>
 
+      {quick.sector && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Similar Stocks</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {["HCLTECH", "TCS", "INFY", "TECHM"].filter(s => s !== quick.symbol).map(sym => (
+                <Link key={sym} href={`/stocks/${sym}`}>
+                  <div className="rounded-lg border border-border/70 bg-background/50 px-3 py-2 hover:bg-muted/40 transition-colors">
+                    <div className="font-mono font-semibold text-sm">{sym}</div>
+                    <div className="text-[10px] text-muted-foreground truncate">{quick.sector}</div>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Indicators row */}
       {ind && (
         <Card>
