@@ -1522,7 +1522,7 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
                       <span className="font-mono font-semibold text-foreground">{compareResult.symbol}</span>
                       <span>·</span><span>{compareResult.lookbackDays}d lookback</span>
                       <span>·</span><span>max {compareResult.maxHoldingDays}d hold</span>
-                      <span>·</span><span>{compareResult.results.length} rules ranked</span>
+                      <span>·</span><span>{compareResult.results.length} rules ranked by Calmar</span>
                     </div>
 
                     {compareResult.results.length === 0 ? (
@@ -1531,83 +1531,140 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
                       </div>
                     ) : (
                       <div className="rounded-lg border overflow-hidden">
-                        {/* Table header */}
+                        {/* Table header — 8 cols: # · Rule · Trades · Win% · Avg P&L · Total · Calmar · Drawdown */}
                         <div className="grid bg-muted/30 px-3 py-2 text-[10px] text-muted-foreground font-medium"
-                          style={{ gridTemplateColumns: "2rem 1fr 3.5rem 4.5rem 4.5rem 5rem 5rem" }}>
+                          style={{ gridTemplateColumns: "2rem 1fr 3rem 4rem 4.5rem 4.5rem 4.5rem 4.5rem" }}>
                           <span>#</span>
                           <span>Rule</span>
                           <span className="text-center">Trades</span>
-                          <span className="text-right">Win Rate</span>
+                          <span className="text-right">Win%</span>
                           <span className="text-right">Avg P&L</span>
                           <span className="text-right">Total Ret.</span>
-                          <span className="text-right">Hold / SL-TP</span>
+                          <span className="text-right font-semibold text-violet-400" title="Calmar = Total Return ÷ |Max Drawdown|">Calmar ↓</span>
+                          <span className="text-right">Max DD</span>
                         </div>
 
                         <div className="divide-y divide-border">
                           {compareResult.results.map((r, idx) => {
-                            const medal = RANK_MEDALS[idx] ?? `${idx + 1}`;
-                            const isTop = idx === 0 && r.totalTrades > 0;
-                            const badges = conditionBadges(r.conditions as Record<string, any>);
+                            const medal   = RANK_MEDALS[idx] ?? `${idx + 1}`;
+                            const isTop   = idx === 0 && r.totalTrades > 0;
+                            const badges  = conditionBadges(r.conditions as Record<string, any>);
+                            const noTrade = r.totalTrades === 0;
+
+                            // Calmar colouring
+                            const calmar = r.calmarRatio ?? 0;
+                            const calmarIsInf = calmar >= 99;
+                            const calmarLabel = calmarIsInf ? "∞" : calmar.toFixed(2);
+                            const calmarColor = noTrade       ? "text-muted-foreground/40"
+                                              : calmar >= 2   ? "text-emerald-400"
+                                              : calmar >= 1   ? "text-emerald-300"
+                                              : calmar >= 0.5 ? "text-amber-400"
+                                              : calmar >= 0   ? "text-orange-400"
+                                              :                 "text-rose-400";
+
+                            // Mini Calmar bar (0–3 scale → 0–100%)
+                            const calmarPct = calmarIsInf ? 100 : Math.min(100, Math.max(0, (calmar / 3) * 100));
+                            const calmarBarColor = noTrade       ? "bg-muted/20"
+                                                 : calmar >= 2   ? "bg-emerald-500"
+                                                 : calmar >= 1   ? "bg-emerald-600"
+                                                 : calmar >= 0.5 ? "bg-amber-500"
+                                                 :                 "bg-rose-500";
+
+                            // Max drawdown colouring
+                            const dd     = r.maxDrawdownPct ?? 0;
+                            const ddLabel = noTrade ? "—" : dd === 0 ? "0%" : `${dd.toFixed(2)}%`;
+                            const ddColor = noTrade  ? "text-muted-foreground/40"
+                                          : dd < -5  ? "text-rose-400"
+                                          : dd < -2  ? "text-amber-400"
+                                          :             "text-emerald-400";
+
                             return (
                               <div
                                 key={r.ruleId}
                                 className={`grid items-start px-3 py-2.5 hover:bg-muted/10 transition-colors ${isTop ? "bg-violet-950/10" : ""}`}
-                                style={{ gridTemplateColumns: "2rem 1fr 3.5rem 4.5rem 4.5rem 5rem 5rem" }}
+                                style={{ gridTemplateColumns: "2rem 1fr 3rem 4rem 4.5rem 4.5rem 4.5rem 4.5rem" }}
                               >
                                 {/* Rank */}
                                 <span className="text-base leading-none pt-0.5">{medal}</span>
 
-                                {/* Rule name + badges */}
+                                {/* Rule name + condition badges + SL/TP */}
                                 <div className="min-w-0">
                                   <p className="text-xs font-medium truncate">{r.ruleName}</p>
                                   <div className="flex flex-wrap gap-0.5 mt-0.5">
-                                    {badges.slice(0, 3).map(b => (
+                                    {badges.slice(0, 2).map(b => (
                                       <span key={b.label} className={`rounded-full border px-1 text-[8px] ${b.color}`}>{b.label}</span>
                                     ))}
-                                    {badges.length > 3 && <span className="text-[8px] text-muted-foreground">+{badges.length - 3}</span>}
+                                    {badges.length > 2 && <span className="text-[8px] text-muted-foreground">+{badges.length - 2}</span>}
+                                    {r.stopLossPct   && <span className="rounded-full border border-rose-700/30 bg-rose-950/20 px-1 text-[8px] text-rose-300">SL{r.stopLossPct}%</span>}
+                                    {r.takeProfitPct && <span className="rounded-full border border-emerald-700/30 bg-emerald-950/20 px-1 text-[8px] text-emerald-300">TP{r.takeProfitPct}%</span>}
                                   </div>
+                                  {r.totalTrades > 0 && (
+                                    <p className="text-[8px] text-muted-foreground/50 mt-0.5">avg {r.avgHoldingDays}d hold</p>
+                                  )}
                                 </div>
 
                                 {/* Trades */}
                                 <span className="text-center text-xs text-muted-foreground tabular-nums pt-0.5">
-                                  {r.totalTrades === 0 ? <span className="text-muted-foreground/40">—</span> : r.totalTrades}
+                                  {noTrade ? <span className="text-muted-foreground/30">—</span> : r.totalTrades}
                                 </span>
 
                                 {/* Win Rate */}
-                                <span className={`text-right text-xs font-medium tabular-nums pt-0.5 ${r.totalTrades === 0 ? "text-muted-foreground/40" : r.winRate >= 50 ? "text-emerald-400" : "text-rose-400"}`}>
-                                  {r.totalTrades === 0 ? "—" : `${r.winRate}%`}
+                                <span className={`text-right text-xs font-medium tabular-nums pt-0.5 ${noTrade ? "text-muted-foreground/30" : r.winRate >= 50 ? "text-emerald-400" : "text-rose-400"}`}>
+                                  {noTrade ? "—" : `${r.winRate}%`}
                                 </span>
 
                                 {/* Avg P&L */}
-                                <span className={`text-right text-xs tabular-nums pt-0.5 ${r.totalTrades === 0 ? "text-muted-foreground/40" : r.avgPnlPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                  {r.totalTrades === 0 ? "—" : `${r.avgPnlPct > 0 ? "+" : ""}${r.avgPnlPct}%`}
+                                <span className={`text-right text-xs tabular-nums pt-0.5 ${noTrade ? "text-muted-foreground/30" : r.avgPnlPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                  {noTrade ? "—" : `${r.avgPnlPct > 0 ? "+" : ""}${r.avgPnlPct}%`}
                                 </span>
 
                                 {/* Total Return */}
-                                <span className={`text-right text-xs font-bold tabular-nums pt-0.5 ${r.totalTrades === 0 ? "text-muted-foreground/40" : r.totalPnlPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                                  {r.totalTrades === 0 ? "—" : `${r.totalPnlPct > 0 ? "+" : ""}${r.totalPnlPct}%`}
+                                <span className={`text-right text-xs font-bold tabular-nums pt-0.5 ${noTrade ? "text-muted-foreground/30" : r.totalPnlPct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                  {noTrade ? "—" : `${r.totalPnlPct > 0 ? "+" : ""}${r.totalPnlPct}%`}
                                 </span>
 
-                                {/* Hold / SL-TP */}
+                                {/* Calmar — number + mini bar */}
                                 <div className="text-right pt-0.5">
-                                  <span className="text-[10px] text-muted-foreground">{r.totalTrades > 0 ? `${r.avgHoldingDays}d` : "—"}</span>
-                                  <div className="flex justify-end gap-0.5 mt-0.5">
-                                    {r.stopLossPct   && <span className="rounded border border-rose-700/30 bg-rose-950/20 px-1 text-[8px] text-rose-300">SL{r.stopLossPct}%</span>}
-                                    {r.takeProfitPct && <span className="rounded border border-emerald-700/30 bg-emerald-950/20 px-1 text-[8px] text-emerald-300">TP{r.takeProfitPct}%</span>}
-                                  </div>
+                                  <span className={`text-xs font-bold tabular-nums ${calmarColor}`}>{noTrade ? "—" : calmarLabel}</span>
+                                  {!noTrade && (
+                                    <div className="mt-1 h-1 w-full rounded-full bg-muted/30 overflow-hidden">
+                                      <div className={`h-full rounded-full ${calmarBarColor}`} style={{ width: `${calmarPct}%` }} />
+                                    </div>
+                                  )}
                                 </div>
+
+                                {/* Max Drawdown */}
+                                <span className={`text-right text-xs tabular-nums pt-0.5 ${ddColor}`}>
+                                  {ddLabel}
+                                </span>
                               </div>
                             );
                           })}
                         </div>
 
-                        {/* Summary footer */}
-                        <div className="bg-muted/10 px-3 py-2 text-[10px] text-muted-foreground border-t border-border">
+                        {/* Summary footer — best by Calmar & best by raw return */}
+                        <div className="bg-muted/10 px-3 py-2.5 text-[10px] text-muted-foreground border-t border-border space-y-0.5">
                           {(() => {
                             const withTrades = compareResult.results.filter(r => r.totalTrades > 0);
-                            if (withTrades.length === 0) return "No rules triggered any trades in this period.";
-                            const best = withTrades[0];
-                            return `Best: ${best.ruleName} · ${best.totalPnlPct > 0 ? "+" : ""}${best.totalPnlPct}% total return, ${best.winRate}% win rate across ${best.totalTrades} trades.`;
+                            if (withTrades.length === 0) return <span>No rules triggered any trades in this period.</span>;
+                            const bestCalmar  = [...withTrades].sort((a, b) => (b.calmarRatio ?? 0) - (a.calmarRatio ?? 0))[0];
+                            const bestReturn  = withTrades[0]; // already sorted by totalPnlPct desc
+                            const sameRule    = bestCalmar.ruleId === bestReturn.ruleId;
+                            return (
+                              <>
+                                <p>
+                                  <span className="text-violet-300 font-medium">Best risk-adjusted:</span>{" "}
+                                  {bestCalmar.ruleName} — Calmar {bestCalmar.calmarRatio >= 99 ? "∞" : (bestCalmar.calmarRatio ?? 0).toFixed(2)},
+                                  {" "}drawdown {Math.abs(bestCalmar.maxDrawdownPct ?? 0).toFixed(2)}%
+                                </p>
+                                {!sameRule && (
+                                  <p>
+                                    <span className="text-emerald-400 font-medium">Best raw return:</span>{" "}
+                                    {bestReturn.ruleName} — {bestReturn.totalPnlPct > 0 ? "+" : ""}{bestReturn.totalPnlPct}% over {bestReturn.totalTrades} trades
+                                  </p>
+                                )}
+                              </>
+                            );
                           })()}
                         </div>
                       </div>
