@@ -270,6 +270,119 @@ router.get("/autotrade/daily-pnl", async (_req, res) => {
   }
 });
 
+// GET /api/autotrade/weekly-pnl — last 5 trading-day P&L bars
+router.get("/autotrade/weekly-pnl", async (_req, res) => {
+  try {
+    // Build last-5 trading days in IST (Mon–Fri)
+    const IST = 5.5 * 60 * 60 * 1000;
+    const nowIST = new Date(Date.now() + IST);
+
+    const tradingDays: { date: string; label: string; utcStart: Date; utcEnd: Date; isToday: boolean }[] = [];
+    let cursor = new Date(nowIST);
+    while (tradingDays.length < 5) {
+      const dow = cursor.getUTCDay();
+      if (dow !== 0 && dow !== 6) {
+        const yyyy = cursor.getUTCFullYear();
+        const mm   = cursor.getUTCMonth();
+        const dd   = cursor.getUTCDate();
+        // IST midnight → UTC
+        const istMidnight = new Date(Date.UTC(yyyy, mm, dd) - IST);
+        const istMidnightNext = new Date(istMidnight.getTime() + 24 * 60 * 60 * 1000);
+        const dayLabel = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][dow];
+        const dateStr = `${yyyy}-${String(mm+1).padStart(2,"0")}-${String(dd).padStart(2,"0")}`;
+        const isToday = dateStr === nowIST.toISOString().split("T")[0];
+        tradingDays.push({ date: dateStr, label: isToday ? "Today" : dayLabel, utcStart: istMidnight, utcEnd: istMidnightNext, isToday });
+      }
+      cursor.setUTCDate(cursor.getUTCDate() - 1);
+    }
+    tradingDays.reverse(); // oldest first
+
+    // Fetch current prices once for today's open positions
+    const todayEntry = tradingDays.find(d => d.isToday);
+    let currentPrices: Record<string, number> = {};
+    if (todayEntry) {
+      const todayLogs = await db.select().from(autoTradeLogsTable)
+        .where(and(eq(autoTradeLogsTable.status, "ORDER_PLACED"), gte(autoTradeLogsTable.createdAt, todayEntry.utcStart)));
+      const syms = [...new Set(todayLogs.map(l => l.symbol))];
+      await Promise.all(syms.map(async sym => {
+        try {
+          const bars = await fetchHistoricalBars(`${sym}.NS`, "1mo");
+          if (bars.length) currentPrices[sym] = bars[bars.length - 1].close;
+        } catch { /* skip */ }
+      }));
+    }
+
+    const result = await Promise.all(tradingDays.map(async day => {
+      const logs = await db.select().from(autoTradeLogsTable)
+        .where(and(
+          eq(autoTradeLogsTable.status, "ORDER_PLACED"),
+          gte(autoTradeLogsTable.createdAt, day.utcStart),
+          // less than next day — use a workaround with desc+limit since we don't have `lt` in this import
+        ))
+        .orderBy(desc(autoTradeLogsTable.createdAt));
+
+      // Filter to within this day only
+      const dayLogs = logs.filter(l => l.createdAt < day.utcEnd);
+
+      if (dayLogs.length === 0) {
+        return { date: day.date, label: day.label, isToday: day.isToday, totalPnl: 0, realizedPnl: 0, unrealizedPnl: 0, orderCount: 0, symbols: [] };
+      }
+
+      // Group by symbol, calculate P&L
+      const symMap: Record<string, { buys: {qty:number;price:number}[]; sells: {qty:number;price:number}[] }> = {};
+      for (const log of dayLogs) {
+        if (!symMap[log.symbol]) symMap[log.symbol] = { buys: [], sells: [] };
+        const price = log.price ?? 0;
+        const qty = log.quantity ?? 0;
+        if (log.action === "BUY")  symMap[log.symbol].buys.push({qty, price});
+        if (log.action === "SELL") symMap[log.symbol].sells.push({qty, price});
+      }
+
+      let realized = 0;
+      let unrealized = 0;
+      const symbols: string[] = [];
+
+      for (const [sym, sides] of Object.entries(symMap)) {
+        symbols.push(sym);
+        const totalBuyQty  = sides.buys.reduce((s,b)=>s+b.qty,0);
+        const totalSellQty = sides.sells.reduce((s,b)=>s+b.qty,0);
+        const avgBuy  = totalBuyQty  > 0 ? sides.buys.reduce((s,b)=>s+b.price*b.qty,0)  / totalBuyQty  : 0;
+        const avgSell = totalSellQty > 0 ? sides.sells.reduce((s,b)=>s+b.price*b.qty,0) / totalSellQty : 0;
+
+        // Realized: matched BUY→SELL
+        const matchedQty = Math.min(totalBuyQty, totalSellQty);
+        if (matchedQty > 0 && avgBuy > 0 && avgSell > 0) {
+          realized += (avgSell - avgBuy) * matchedQty;
+        }
+
+        // Unrealized: open long positions (today only, using live prices)
+        const openQty = totalBuyQty - totalSellQty;
+        if (openQty > 0 && avgBuy > 0 && day.isToday) {
+          const curPrice = currentPrices[sym];
+          if (curPrice) unrealized += (curPrice - avgBuy) * openQty;
+        }
+      }
+
+      const totalPnl = realized + unrealized;
+      return {
+        date: day.date,
+        label: day.label,
+        isToday: day.isToday,
+        totalPnl: parseFloat(totalPnl.toFixed(2)),
+        realizedPnl: parseFloat(realized.toFixed(2)),
+        unrealizedPnl: parseFloat(unrealized.toFixed(2)),
+        orderCount: dayLogs.length,
+        symbols,
+      };
+    }));
+
+    res.json({ days: result });
+  } catch (err: any) {
+    logger.error({ err }, "weekly-pnl route error");
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // POST /api/autotrade/check-now — manually fire a scheduler check cycle
 router.post("/autotrade/check-now", async (req, res) => {
   try {

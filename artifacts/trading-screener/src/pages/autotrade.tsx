@@ -16,9 +16,13 @@ import { toast } from "sonner";
 import {
   Zap, Plus, Trash2, Play, CheckCircle2, XCircle, AlertTriangle,
   Clock, BarChart3, Activity, RefreshCw, Info, Timer, Cpu,
-  Bell, BellOff, BellRing,
+  Bell, BellOff, BellRing, TrendingUp, TrendingDown,
 } from "lucide-react";
 import { useNotificationPermission } from "@/hooks/use-notification-permission";
+import {
+  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
+  ReferenceLine, Cell,
+} from "recharts";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -89,6 +93,17 @@ interface DailyPnl {
   positions: DailyPosition[];
 }
 
+interface WeeklyPnlDay {
+  date: string;
+  label: string;
+  isToday: boolean;
+  totalPnl: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  orderCount: number;
+  symbols: string[];
+}
+
 interface SchedulerStatus {
   running: boolean;
   lastCheckAt: string | null;
@@ -147,6 +162,140 @@ function fmtPct(n: number) {
 }
 function pnlColor(n: number) {
   return n > 0 ? "text-emerald-400" : n < 0 ? "text-rose-400" : "text-muted-foreground";
+}
+
+// ─── Weekly P&L Chart ─────────────────────────────────────────────────────────
+
+interface WeeklyTooltipProps {
+  active?: boolean;
+  payload?: Array<{ payload: WeeklyPnlDay }>;
+}
+
+function WeeklyTooltip({ active, payload }: WeeklyTooltipProps) {
+  if (!active || !payload?.length) return null;
+  const d = payload[0].payload;
+  return (
+    <div className="rounded-lg border border-border/60 bg-background/95 shadow-lg p-3 text-xs min-w-[170px]">
+      <p className="font-semibold text-sm mb-2">{d.isToday ? "Today" : d.label} <span className="text-muted-foreground font-normal">({d.date})</span></p>
+      <div className="space-y-1">
+        <div className="flex justify-between gap-4">
+          <span className="text-muted-foreground">Total P&L</span>
+          <span className={`font-bold ${d.totalPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+            {d.totalPnl >= 0 ? "+" : ""}₹{d.totalPnl.toFixed(2)}
+          </span>
+        </div>
+        <div className="flex justify-between gap-4">
+          <span className="text-muted-foreground">Realized</span>
+          <span className={d.realizedPnl >= 0 ? "text-emerald-400/80" : "text-rose-400/80"}>
+            {d.realizedPnl >= 0 ? "+" : ""}₹{d.realizedPnl.toFixed(2)}
+          </span>
+        </div>
+        {d.unrealizedPnl !== 0 && (
+          <div className="flex justify-between gap-4">
+            <span className="text-muted-foreground">Unrealized</span>
+            <span className={d.unrealizedPnl >= 0 ? "text-emerald-400/80" : "text-rose-400/80"}>
+              {d.unrealizedPnl >= 0 ? "+" : ""}₹{d.unrealizedPnl.toFixed(2)}
+            </span>
+          </div>
+        )}
+        <div className="flex justify-between gap-4 pt-1 border-t border-border/40">
+          <span className="text-muted-foreground">Orders</span>
+          <span>{d.orderCount}</span>
+        </div>
+        {d.symbols.length > 0 && (
+          <div className="pt-1 text-muted-foreground">
+            {d.symbols.join(", ")}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function WeeklyPnlChart({ days, isLoading }: { days: WeeklyPnlDay[] | undefined; isLoading: boolean }) {
+  const hasData = days && days.some(d => d.orderCount > 0);
+  const weekTotal = days ? days.reduce((s, d) => s + d.totalPnl, 0) : 0;
+  const weekPositive = weekTotal >= 0;
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            {weekPositive
+              ? <TrendingUp className="h-4 w-4 text-emerald-400" />
+              : <TrendingDown className="h-4 w-4 text-rose-400" />}
+            <CardTitle className="text-base">5-Day P&L Trend</CardTitle>
+            <span className="text-xs text-muted-foreground ml-1">Last 5 trading days</span>
+          </div>
+          {!isLoading && days && (
+            <span className={`text-sm font-bold tabular-nums ${weekPositive ? "text-emerald-400" : "text-rose-400"}`}>
+              {weekPositive ? "+" : ""}₹{weekTotal.toFixed(2)} week
+            </span>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent>
+        {isLoading ? (
+          <div className="h-36 flex items-center justify-center">
+            <Skeleton className="h-28 w-full rounded-md" />
+          </div>
+        ) : !hasData ? (
+          <div className="h-36 flex flex-col items-center justify-center gap-1 text-muted-foreground">
+            <BarChart3 className="h-8 w-8 opacity-30" />
+            <p className="text-xs">No auto-trade orders in the last 5 trading days</p>
+          </div>
+        ) : (
+          <ResponsiveContainer width="100%" height={144}>
+            <BarChart data={days} margin={{ top: 8, right: 4, left: 4, bottom: 0 }} barCategoryGap="30%">
+              <XAxis
+                dataKey="label"
+                tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                axisLine={false}
+                tickLine={false}
+              />
+              <YAxis
+                tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={v => `₹${v >= 1000 ? `${(v/1000).toFixed(1)}k` : v}`}
+                width={52}
+              />
+              <Tooltip content={<WeeklyTooltip />} cursor={{ fill: "hsl(var(--muted))", opacity: 0.4, radius: 4 }} />
+              <ReferenceLine y={0} stroke="hsl(var(--border))" strokeWidth={1} />
+              <Bar dataKey="totalPnl" radius={[4, 4, 0, 0]} maxBarSize={56}>
+                {(days ?? []).map((entry, i) => (
+                  <Cell
+                    key={i}
+                    fill={
+                      entry.orderCount === 0
+                        ? "hsl(var(--muted))"
+                        : entry.totalPnl >= 0
+                          ? "#10b981"
+                          : "#f43f5e"
+                    }
+                    opacity={entry.isToday ? 1 : entry.orderCount === 0 ? 0.3 : 0.75}
+                  />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+        {days && days.length > 0 && (
+          <div className="flex gap-3 mt-2 justify-center flex-wrap">
+            {days.map((d, i) => (
+              <div key={i} className="flex flex-col items-center gap-0.5">
+                <span className={`text-[10px] tabular-nums font-medium ${d.orderCount === 0 ? "text-muted-foreground/50" : d.totalPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                  {d.orderCount === 0 ? "—" : `${d.totalPnl >= 0 ? "+" : ""}₹${Math.abs(d.totalPnl) >= 1000 ? `${(d.totalPnl/1000).toFixed(1)}k` : d.totalPnl.toFixed(0)}`}
+                </span>
+                <span className={`text-[10px] ${d.isToday ? "text-foreground font-semibold" : "text-muted-foreground"}`}>{d.label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 // ─── Daily P&L Card ───────────────────────────────────────────────────────────
@@ -860,6 +1009,17 @@ export default function AutoTrade() {
     staleTime: 2 * 60 * 1000,
   });
 
+  const { data: weeklyData, isLoading: weeklyLoading } = useQuery<{ days: WeeklyPnlDay[] }>({
+    queryKey: ["autotrade-weekly-pnl"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/autotrade/weekly-pnl`);
+      if (!r.ok) throw new Error("Failed");
+      return r.json();
+    },
+    refetchInterval: 10 * 60 * 1000,
+    staleTime: 5 * 60 * 1000,
+  });
+
   const checkNowMutation = useMutation({
     mutationFn: async () => {
       const r = await fetch(`${BASE}/api/autotrade/check-now`, { method: "POST" });
@@ -980,6 +1140,9 @@ export default function AutoTrade() {
           </Card>
         ))}
       </div>
+
+      {/* Weekly P&L trend chart */}
+      <WeeklyPnlChart days={weeklyData?.days} isLoading={weeklyLoading} />
 
       {/* Daily P&L summary */}
       <DailyPnlCard
