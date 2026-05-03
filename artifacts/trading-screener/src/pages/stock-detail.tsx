@@ -44,7 +44,7 @@ interface NewsData {
 interface OFBar {
   date: string; close: number;
   vwap: number; vwapUpper1: number; vwapLower1: number; vwapUpper2: number; vwapLower2: number;
-  avwapPeriodLow: number | null; avwapSwingLow: number | null;
+  avwapPeriodLow: number | null; avwapSwingLow: number | null; avwapSwingHigh: number | null;
   buyVolume: number; sellVolume: number; delta: number; cumulativeDelta: number;
 }
 interface VolumeBucket { priceLow: number; priceHigh: number; priceMid: number; volume: number; isPoc: boolean; isValueArea: boolean; }
@@ -52,6 +52,7 @@ interface OrderFlowData {
   vwap: { current: number; upper1: number; lower1: number; upper2: number; lower2: number; distancePct: number; aboveVwap: boolean; slope: string };
   avwapPeriodLow: { anchorDate: string; current: number | null; distancePct: number | null; aboveAvwap: boolean | null };
   avwapSwingLow: { anchorDate: string; current: number | null; distancePct: number | null; aboveAvwap: boolean | null };
+  avwapSwingHigh: { anchorDate: string; current: number | null; distancePct: number | null; aboveAvwap: boolean | null };
   bars: OFBar[];
   volumeProfile: VolumeBucket[];
   metrics: { totalBuyVolume: number; totalSellVolume: number; totalDelta: number; buyPressurePct: number; vwapSignal: string; orderFlowBias: string };
@@ -202,6 +203,7 @@ function PriceTooltip({ active, payload, label }: any) {
         {d.vwap != null && <><span className="text-purple-400">VWAP:</span><span className="text-purple-400">₹{d.vwap?.toFixed(2)}</span></>}
         {d.avwapPeriodLow != null && <><span className="text-orange-400">AVWAP-L:</span><span className="text-orange-400">₹{d.avwapPeriodLow?.toFixed(2)}</span></>}
         {d.avwapSwingLow != null && <><span className="text-cyan-400">AVWAP-S:</span><span className="text-cyan-400">₹{d.avwapSwingLow?.toFixed(2)}</span></>}
+        {d.avwapSwingHigh != null && <><span className="text-rose-400">AVWAP-T:</span><span className="text-rose-400">₹{d.avwapSwingHigh?.toFixed(2)}</span></>}
       </div>
     </div>
   );
@@ -796,6 +798,7 @@ export default function StockDetail() {
         vwapLower2: of?.vwapLower2 ?? null,
         avwapPeriodLow: of?.avwapPeriodLow ?? null,
         avwapSwingLow: of?.avwapSwingLow ?? null,
+        avwapSwingHigh: of?.avwapSwingHigh ?? null,
         delta: of?.delta ?? null,
         cumulativeDelta: of?.cumulativeDelta ?? null,
         buyVolume: of?.buyVolume ?? null,
@@ -816,7 +819,7 @@ export default function StockDetail() {
       ...d, dateStr: d.date.split("T")[0], isBullish: d.close >= d.open,
       ema20: ema20v[i], ema50: ema50v[i], ema200: ema200v[i],
       vwap: null, vwapUpper1: null, vwapLower1: null, vwapUpper2: null, vwapLower2: null,
-      avwapPeriodLow: null, avwapSwingLow: null,
+      avwapPeriodLow: null, avwapSwingLow: null, avwapSwingHigh: null,
       delta: null, cumulativeDelta: null, buyVolume: null, sellVolume: null,
     }));
   }, [data?.history]);
@@ -1061,6 +1064,9 @@ export default function StockDetail() {
                     {/* AVWAP – Swing Low */}
                     {showAvwapSL && (
                       <Line type="monotone" dataKey="avwapSwingLow" stroke="#22d3ee" dot={false} strokeWidth={1.5} strokeDasharray="6 3" activeDot={false} connectNulls={false} />
+                    )}
+                    {showAvwapSL && (
+                      <Line type="monotone" dataKey="avwapSwingHigh" stroke="#f43f5e" dot={false} strokeWidth={1.5} strokeDasharray="6 3" activeDot={false} connectNulls={false} />
                     )}
 
                     {/* S/R levels */}
@@ -1340,6 +1346,22 @@ export default function StockDetail() {
                           <div className="font-mono text-sm text-cyan-400">₹{ofData.avwapSwingLow.current.toFixed(2)}</div>
                           <div className={`text-[10px] font-mono ${ofData.avwapSwingLow.aboveAvwap ? "text-emerald-400" : "text-rose-400"}`}>
                             {ofData.avwapSwingLow.aboveAvwap ? "▲" : "▼"} {Math.abs(ofData.avwapSwingLow.distancePct ?? 0).toFixed(2)}%
+                          </div>
+                        </>
+                      ) : <span className="text-muted-foreground text-sm">—</span>}
+                    </div>
+                  </div>
+                  <div className="flex justify-between items-center border-b pb-2">
+                    <div>
+                      <div className="text-muted-foreground text-sm">AVWAP (Swing High)</div>
+                      <div className="text-[10px] text-muted-foreground/60">from {ofData?.avwapSwingHigh.anchorDate}</div>
+                    </div>
+                    <div className="text-right">
+                      {ofData?.avwapSwingHigh.current ? (
+                        <>
+                          <div className="font-mono text-sm text-rose-400">₹{ofData.avwapSwingHigh.current.toFixed(2)}</div>
+                          <div className={`text-[10px] font-mono ${ofData.avwapSwingHigh.aboveAvwap ? "text-emerald-400" : "text-rose-400"}`}>
+                            {ofData.avwapSwingHigh.aboveAvwap ? "▲" : "▼"} {Math.abs(ofData.avwapSwingHigh.distancePct ?? 0).toFixed(2)}%
                           </div>
                         </>
                       ) : <span className="text-muted-foreground text-sm">—</span>}

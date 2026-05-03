@@ -168,8 +168,15 @@ router.get("/stocks/:symbol/orderflow", async (req, res) => {
     if (bars[i].low < bars[swingLowIdx].low) swingLowIdx = i;
   }
 
+  // Anchor 3: most recent swing high (highest high in last 30% of bars)
+  let swingHighIdx = Math.max(0, bars.length - lookback);
+  for (let i = swingHighIdx + 1; i < bars.length - 1; i++) {
+    if (bars[i].high > bars[swingHighIdx].high) swingHighIdx = i;
+  }
+
   const avwapPeriodLow = computeAVWAP(bars, periodLowIdx);
   const avwapSwingLow = computeAVWAP(bars, swingLowIdx);
+  const avwapSwingHigh = computeAVWAP(bars, swingHighIdx);
 
   const lastVwap = vwapSeries[vwapSeries.length - 1];
   const currentPrice = bars[bars.length - 1].close;
@@ -193,6 +200,7 @@ router.get("/stocks/:symbol/orderflow", async (req, res) => {
       vwapLower2: parseFloat(v.lower2.toFixed(2)),
       avwapPeriodLow: avwapPeriodLow[i] != null ? parseFloat((avwapPeriodLow[i] as number).toFixed(2)) : null,
       avwapSwingLow: avwapSwingLow[i] != null ? parseFloat((avwapSwingLow[i] as number).toFixed(2)) : null,
+      avwapSwingHigh: avwapSwingHigh[i] != null ? parseFloat((avwapSwingHigh[i] as number).toFixed(2)) : null,
       buyVolume: orderFlow[i].buyVolume,
       sellVolume: orderFlow[i].sellVolume,
       delta: orderFlow[i].delta,
@@ -222,6 +230,12 @@ router.get("/stocks/:symbol/orderflow", async (req, res) => {
       current: avwapSwingLow[bars.length - 1] != null ? parseFloat((avwapSwingLow[bars.length - 1] as number).toFixed(2)) : null,
       distancePct: avwapSwingLow[bars.length - 1] != null ? parseFloat(((currentPrice - (avwapSwingLow[bars.length - 1] as number)) / (avwapSwingLow[bars.length - 1] as number) * 100).toFixed(2)) : null,
       aboveAvwap: avwapSwingLow[bars.length - 1] != null ? currentPrice > (avwapSwingLow[bars.length - 1] as number) : null,
+    },
+    avwapSwingHigh: {
+      anchorDate: bars[swingHighIdx].date.split("T")[0],
+      current: avwapSwingHigh[bars.length - 1] != null ? parseFloat((avwapSwingHigh[bars.length - 1] as number).toFixed(2)) : null,
+      distancePct: avwapSwingHigh[bars.length - 1] != null ? parseFloat(((currentPrice - (avwapSwingHigh[bars.length - 1] as number)) / (avwapSwingHigh[bars.length - 1] as number) * 100).toFixed(2)) : null,
+      aboveAvwap: avwapSwingHigh[bars.length - 1] != null ? currentPrice > (avwapSwingHigh[bars.length - 1] as number) : null,
     },
     bars: barData,
     volumeProfile,

@@ -111,7 +111,7 @@ interface HistoryBar {
   date: string; open: number; high: number; low: number; close: number; volume: number;
 }
 interface OFBar {
-  date: string; vwap: number; avwapPeriodLow: number | null;
+  date: string; vwap: number; avwapPeriodLow: number | null; avwapSwingHigh: number | null;
 }
 interface StockData {
   stock: { symbol: string; name: string; sector: string; currentPrice: number; change: number; changePct: number };
@@ -229,6 +229,7 @@ export function ScreenerChartPanel({ symbol, name, onClose, onBuy }: Props) {
         hist:   histogram[i],
         vwap:   of?.vwap ?? null,
         avwap:  of?.avwapPeriodLow ?? null,
+        avwapSwingHigh: of?.avwapSwingHigh ?? null,
       };
     });
   }, [stockData, ofData, chartTf]);
@@ -367,6 +368,7 @@ export function ScreenerChartPanel({ symbol, name, onClose, onBuy }: Props) {
                   <Line type="monotone" dataKey="vwap"  stroke="#a78bfa" dot={false} strokeWidth={2} activeDot={false} connectNulls />
                   {/* AVWAP period low */}
                   <Line type="monotone" dataKey="avwap" stroke="#fb923c" dot={false} strokeWidth={1.5} strokeDasharray="5 3" activeDot={false} connectNulls={false} />
+                  <Line type="monotone" dataKey="avwapSwingHigh" stroke="#f43f5e" dot={false} strokeWidth={1.5} strokeDasharray="5 3" activeDot={false} connectNulls={false} />
                 </ComposedChart>
               </ResponsiveContainer>
             </div>
