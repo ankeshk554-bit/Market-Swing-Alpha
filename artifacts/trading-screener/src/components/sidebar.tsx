@@ -35,7 +35,7 @@ export function Sidebar({ className }: SidebarProps) {
   ];
 
   return (
-    <div className={`flex h-screen flex-col border-r bg-sidebar text-sidebar-foreground ${className || ""}`}>
+    <div className={`flex h-dvh sticky top-0 flex-col border-r bg-sidebar text-sidebar-foreground ${className || ""}`}>
       <div className="flex h-14 items-center px-4 border-b">
         <div className="flex items-center gap-2 font-bold text-lg text-primary">
           <Activity className="h-5 w-5" />

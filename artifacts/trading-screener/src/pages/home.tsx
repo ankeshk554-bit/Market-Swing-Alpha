@@ -1,8 +1,9 @@
-import React from "react";
+import React, { useState } from "react";
 import { useGetMarketOverview, useGetSignalStats } from "@workspace/api-client-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowDown, ArrowUp, Activity, Clock } from "lucide-react";
+import { ArrowDown, ArrowUp, Activity, Clock, TrendingUp, TrendingDown, Flame, BarChart2 } from "lucide-react";
 import { DailyPnlWidget } from "@/components/daily-pnl-widget";
 import { Link } from "wouter";
 import { MarketRegimeBanner } from "@/components/market-regime-banner";
@@ -19,6 +20,24 @@ function formatPrice(price: number) {
   }).format(price);
 }
 
+function StockRow({ symbol, name, currentPrice, changePct, isGainer }: {
+  symbol: string; name: string; currentPrice: number; changePct: number; isGainer: boolean;
+}) {
+  return (
+    <Link href={`/stocks/${symbol}`} className="flex items-center justify-between group rounded-md hover:bg-muted/50 px-2 py-1.5 -mx-2 transition-colors">
+      <div className="min-w-0">
+        <p className="text-sm font-medium leading-none group-hover:text-primary transition-colors">{symbol}</p>
+        <p className="text-xs text-muted-foreground mt-0.5 truncate max-w-[180px]">{name}</p>
+      </div>
+      <div className="text-right shrink-0 ml-4">
+        <div className="font-mono text-sm">{formatPrice(currentPrice).replace("₹", "₹")}</div>
+        <div className={`font-mono text-xs font-medium ${isGainer ? "text-green-500" : "text-red-500"}`}>
+          {isGainer ? "+" : ""}{changePct.toFixed(2)}%
+        </div>
+      </div>
+    </Link>
+  );
+}
 
 export default function Home() {
   const { data: marketOverview, isLoading: isLoadingMarket } = useGetMarketOverview();
@@ -37,6 +56,7 @@ export default function Home() {
       {/* Market Regime Banner */}
       <MarketRegimeBanner />
 
+      {/* Index cards */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         {isLoadingMarket ? (
           Array.from({ length: 4 }).map((_, i) => (
@@ -59,7 +79,7 @@ export default function Home() {
                 <Activity className="h-4 w-4 text-muted-foreground" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold font-mono">{formatPrice(index.value).replace('₹', '')}</div>
+                <div className="text-2xl font-bold font-mono">{formatPrice(index.value).replace("₹", "")}</div>
                 <div className={`flex items-center text-sm font-mono ${index.change >= 0 ? "text-green-500" : "text-red-500"}`}>
                   {index.change >= 0 ? <ArrowUp className="mr-1 h-4 w-4" /> : <ArrowDown className="mr-1 h-4 w-4" />}
                   {Math.abs(index.change).toFixed(2)} ({Math.abs(index.changePct).toFixed(2)}%)
@@ -71,32 +91,51 @@ export default function Home() {
       </div>
 
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-7">
+        {/* Top Movers — tabbed gainers / losers / volume */}
         <Card className="col-span-4">
-          <CardHeader>
+          <CardHeader className="pb-2">
             <CardTitle>Top Movers</CardTitle>
-            <CardDescription>Highest volume and price changes today</CardDescription>
+            <CardDescription>Price changes and volume leaders today</CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="space-y-8">
-              {isLoadingMarket ? (
-                <Skeleton className="h-[200px] w-full" />
-              ) : (
-                <div className="space-y-4">
+            {isLoadingMarket ? (
+              <Skeleton className="h-[220px] w-full" />
+            ) : (
+              <Tabs defaultValue="gainers">
+                <TabsList className="mb-4 w-full grid grid-cols-3">
+                  <TabsTrigger value="gainers" className="gap-1.5">
+                    <TrendingUp className="h-3.5 w-3.5 text-green-500" />
+                    <span>Gainers</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="losers" className="gap-1.5">
+                    <TrendingDown className="h-3.5 w-3.5 text-red-500" />
+                    <span>Losers</span>
+                  </TabsTrigger>
+                  <TabsTrigger value="volume" className="gap-1.5">
+                    <BarChart2 className="h-3.5 w-3.5 text-blue-400" />
+                    <span>Volume</span>
+                  </TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="gainers" className="space-y-1 mt-0">
                   {marketOverview?.topGainers.slice(0, 5).map((stock) => (
-                    <div key={stock.symbol} className="flex items-center justify-between">
-                      <div className="space-y-1">
-                        <p className="text-sm font-medium leading-none">{stock.symbol}</p>
-                        <p className="text-sm text-muted-foreground">{stock.name}</p>
-                      </div>
-                      <div className="text-right">
-                        <div className="font-mono text-sm">{formatPrice(stock.currentPrice)}</div>
-                        <div className="font-mono text-sm text-green-500">+{stock.changePct.toFixed(2)}%</div>
-                      </div>
-                    </div>
+                    <StockRow key={stock.symbol} {...stock} isGainer={true} />
                   ))}
-                </div>
-              )}
-            </div>
+                </TabsContent>
+
+                <TabsContent value="losers" className="space-y-1 mt-0">
+                  {marketOverview?.topLosers.slice(0, 5).map((stock) => (
+                    <StockRow key={stock.symbol} {...stock} isGainer={false} />
+                  ))}
+                </TabsContent>
+
+                <TabsContent value="volume" className="space-y-1 mt-0">
+                  {marketOverview?.highVolumeStocks.slice(0, 5).map((stock) => (
+                    <StockRow key={stock.symbol} {...stock} isGainer={stock.changePct >= 0} />
+                  ))}
+                </TabsContent>
+              </Tabs>
+            )}
           </CardContent>
         </Card>
 

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { useListStocks } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -10,21 +10,45 @@ import { Link } from "wouter";
 import { PriceChange } from "@/components/price-change";
 import { RsiBadge } from "@/components/rsi-badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Search, ChevronLeft, ChevronRight } from "lucide-react";
-import { useDebounce } from "@/hooks/use-debounce"; // Assuming we might need to implement this or just use standard state
+import { Search, ChevronLeft, ChevronRight, X } from "lucide-react";
 
 export default function Stocks() {
   const [exchange, setExchange] = useState<any>("ALL");
   const [sector, setSector] = useState<string>("");
   const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
   const limit = 20;
+
+  const isSearching = search.trim().length > 0;
 
   const { data, isLoading } = useListStocks({
     exchange: exchange === "ALL" ? undefined : exchange,
     sector: sector || undefined,
-    limit,
-    offset: (page - 1) * limit
+    limit: isSearching ? 200 : limit,
+    offset: isSearching ? 0 : (page - 1) * limit,
   });
+
+  const filteredStocks = useMemo(() => {
+    if (!data?.stocks) return [];
+    if (!isSearching) return data.stocks;
+    const q = search.trim().toLowerCase();
+    return data.stocks.filter(
+      s => s.symbol.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)
+    );
+  }, [data, search, isSearching]);
+
+  const displayStocks = isSearching ? filteredStocks : data?.stocks ?? [];
+  const total = isSearching ? filteredStocks.length : (data?.total ?? 0);
+
+  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setSearch(e.target.value);
+    setPage(1);
+  };
+
+  const handleExchangeChange = (val: string) => {
+    setExchange(val);
+    setPage(1);
+  };
 
   return (
     <div className="space-y-6">
@@ -41,9 +65,22 @@ export default function Stocks() {
             <div className="flex items-center w-full md:w-auto gap-4">
               <div className="relative w-full md:w-64">
                 <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input placeholder="Search symbol or name..." className="pl-8" />
+                <Input
+                  placeholder="Search symbol or name..."
+                  className="pl-8 pr-8"
+                  value={search}
+                  onChange={handleSearchChange}
+                />
+                {search && (
+                  <button
+                    onClick={() => { setSearch(""); setPage(1); }}
+                    className="absolute right-2 top-2.5 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
-              <Select value={exchange} onValueChange={setExchange}>
+              <Select value={exchange} onValueChange={handleExchangeChange}>
                 <SelectTrigger className="w-[130px]">
                   <SelectValue placeholder="Exchange" />
                 </SelectTrigger>
@@ -54,9 +91,11 @@ export default function Stocks() {
                 </SelectContent>
               </Select>
             </div>
-            
+
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              Showing {data ? (page - 1) * limit + 1 : 0}-{data ? Math.min(page * limit, data.total) : 0} of {data?.total || 0}
+              {isSearching
+                ? `${filteredStocks.length} result${filteredStocks.length !== 1 ? "s" : ""} for "${search}"`
+                : `Showing ${data ? (page - 1) * limit + 1 : 0}–${data ? Math.min(page * limit, data.total) : 0} of ${data?.total || 0}`}
             </div>
           </div>
         </CardHeader>
@@ -87,7 +126,13 @@ export default function Stocks() {
                       <TableCell><Skeleton className="h-5 w-20" /></TableCell>
                     </TableRow>
                   ))
-                ) : data?.stocks.map((stock) => (
+                ) : displayStocks.length === 0 && isSearching ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="text-center py-12 text-muted-foreground">
+                      No stocks match "{search}"
+                    </TableCell>
+                  </TableRow>
+                ) : displayStocks.map((stock) => (
                   <TableRow key={stock.id}>
                     <TableCell className="pl-6">
                       <div className="flex flex-col">
@@ -131,25 +176,27 @@ export default function Stocks() {
               </TableBody>
             </Table>
           </div>
-          
-          <div className="flex items-center justify-end space-x-2 p-4">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setPage(p => Math.max(1, p - 1))}
-              disabled={page === 1 || isLoading}
-            >
-              <ChevronLeft className="h-4 w-4 mr-1" /> Prev
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setPage(p => p + 1)}
-              disabled={!data || page * limit >= data.total || isLoading}
-            >
-              Next <ChevronRight className="h-4 w-4 ml-1" />
-            </Button>
-          </div>
+
+          {!isSearching && (
+            <div className="flex items-center justify-end space-x-2 p-4">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPage(p => Math.max(1, p - 1))}
+                disabled={page === 1 || isLoading}
+              >
+                <ChevronLeft className="h-4 w-4 mr-1" /> Prev
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPage(p => p + 1)}
+                disabled={!data || page * limit >= data.total || isLoading}
+              >
+                Next <ChevronRight className="h-4 w-4 ml-1" />
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>
