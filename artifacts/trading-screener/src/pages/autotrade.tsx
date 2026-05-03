@@ -16,7 +16,9 @@ import { toast } from "sonner";
 import {
   Zap, Plus, Trash2, Play, CheckCircle2, XCircle, AlertTriangle,
   Clock, BarChart3, Activity, RefreshCw, Info, Timer, Cpu,
+  Bell, BellOff, BellRing,
 } from "lucide-react";
+import { useNotificationPermission } from "@/hooks/use-notification-permission";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -596,6 +598,7 @@ export default function AutoTrade() {
   const qc = useQueryClient();
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [triggerTarget, setTriggerTarget] = useState<{ ruleId: number; symbol: string } | null>(null);
+  const { permission: notifPermission, request: requestNotifPermission } = useNotificationPermission();
 
   const { data: rulesData, isLoading: rulesLoading } = useQuery<{ rules: AutoTradeRule[] }>({
     queryKey: ["autotrade-rules"],
@@ -755,6 +758,45 @@ export default function AutoTrade() {
         onCheckNow={() => checkNowMutation.mutate()}
         isChecking={checkNowMutation.isPending}
       />
+
+      {/* Notification permission banner */}
+      {notifPermission === "default" && (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-500/20 bg-amber-950/10 px-4 py-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BellRing className="h-4 w-4 shrink-0 text-amber-400 animate-pulse" />
+            <div className="text-xs">
+              <span className="font-semibold text-amber-300">Enable push notifications</span>
+              <span className="text-amber-300/70"> — get an instant browser alert every time a rule fires an order or triggers an alert, even when this tab is in the background.</span>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            className="shrink-0 h-7 text-xs bg-amber-600 hover:bg-amber-500 text-white"
+            onClick={requestNotifPermission}
+          >
+            <Bell className="h-3.5 w-3.5 mr-1" /> Enable
+          </Button>
+        </div>
+      )}
+
+      {notifPermission === "granted" && (
+        <div className="flex items-center gap-2.5 rounded-lg border border-emerald-500/15 bg-emerald-950/10 px-4 py-2.5">
+          <Bell className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          <p className="text-xs text-emerald-300/80">
+            <span className="font-semibold text-emerald-300">Push notifications enabled.</span>
+            {" "}You'll receive an instant browser alert whenever a rule fires — even if the tab is in the background.
+          </p>
+        </div>
+      )}
+
+      {notifPermission === "denied" && (
+        <div className="flex items-center gap-2.5 rounded-lg border border-muted/20 bg-muted/10 px-4 py-2.5">
+          <BellOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
+          <p className="text-xs text-muted-foreground/60">
+            Desktop notifications are blocked. To enable them, click the lock icon in your browser's address bar and allow notifications for this site.
+          </p>
+        </div>
+      )}
 
       {/* Warning */}
       <div className="flex gap-2 rounded-lg border border-rose-500/20 bg-rose-950/10 p-3 text-xs text-rose-300/80">

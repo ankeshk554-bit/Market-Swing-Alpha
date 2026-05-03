@@ -17,6 +17,19 @@ export interface NewSignal {
   winRate: number | null;
 }
 
+export interface AutoTradeTriggerEvent {
+  ruleName: string;
+  symbol: string;
+  action: "BUY" | "SELL" | "ALERT_ONLY";
+  status: string;
+  orderId: string | null;
+  error: string | null;
+  quantity: number;
+  isDryRun: boolean;
+  reason: string;
+  timestamp: string;
+}
+
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 export function useMarketNotifications() {
@@ -123,6 +136,31 @@ export function useMarketNotifications() {
           `${sig.name} triggered a ${sig.signalType.toLowerCase()} swing setup.`,
           `signal_${sig.symbol}`
         );
+      } catch { /* ignore */ }
+    });
+
+    es.addEventListener("autotrade_trigger", (e: MessageEvent) => {
+      try {
+        const ev = JSON.parse(e.data) as AutoTradeTriggerEvent;
+
+        const actionIcon = ev.action === "BUY" ? "🟢" : ev.action === "SELL" ? "🔴" : "🔔";
+        const statusLabel =
+          ev.status === "ORDER_PLACED" ? "Order placed" :
+          ev.status === "ALERT_SENT"   ? "Alert triggered" :
+          ev.status === "FAILED"       ? "Failed" : ev.status;
+
+        const title = `${actionIcon} AutoTrade: ${ev.symbol} ${ev.isDryRun ? "(Alert)" : ev.action}`;
+        const body = ev.status === "FAILED"
+          ? `Rule "${ev.ruleName}" failed: ${ev.error}`
+          : `Rule "${ev.ruleName}" — ${statusLabel}${ev.orderId ? ` #${ev.orderId}` : ""}${ev.quantity ? ` · ${ev.quantity} shares` : ""}`;
+
+        // Desktop push notification
+        sendBrowserNotif(title, body, `autotrade_${ev.symbol}_${ev.timestamp}`);
+
+        // Invalidate relevant queries so UI auto-refreshes
+        queryClient.invalidateQueries({ queryKey: ["autotrade-logs"] });
+        queryClient.invalidateQueries({ queryKey: ["autotrade-rules"] });
+        queryClient.invalidateQueries({ queryKey: ["autotrade-scheduler-status"] });
       } catch { /* ignore */ }
     });
 

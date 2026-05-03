@@ -12,6 +12,7 @@ import { db, autoTradeRulesTable, autoTradeLogsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { getShoonyaStatus, getFunds, placeOrder } from "./shoonya.js";
 import { fetchHistoricalBars } from "./yahooFetcher.js";
+import { broadcastEvent } from "./sseManager.js";
 import { logger } from "./logger.js";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -218,6 +219,23 @@ export async function executeTrigger(
   await db.update(autoTradeRulesTable)
     .set({ lastTriggeredAt: new Date(), tradesTodayCount: (rule.tradesTodayCount ?? 0) + 1 })
     .where(eq(autoTradeRulesTable.id, rule.id));
+
+  // Broadcast to all connected SSE clients so the browser gets a push notification
+  broadcastEvent({
+    type: "autotrade_trigger",
+    data: {
+      ruleName: rule.name,
+      symbol,
+      action: action.type,
+      status: logStatus,
+      orderId: orderId ?? null,
+      error: logError ?? null,
+      quantity: qty,
+      isDryRun,
+      reason,
+      timestamp: new Date().toISOString(),
+    },
+  });
 
   logger.info({ ruleId: rule.id, symbol, logStatus, orderId }, "Auto-trade rule triggered");
   return { ok: logStatus !== "FAILED", orderId, error: logError, dryRun: isDryRun, status: logStatus };
