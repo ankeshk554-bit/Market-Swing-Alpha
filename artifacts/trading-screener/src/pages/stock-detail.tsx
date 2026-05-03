@@ -1070,7 +1070,7 @@ export default function StockDetail() {
                         strokeWidth={lvl.strength > 1 ? 1.5 : 1}
                         strokeDasharray={lvl.strength > 1 ? "none" : "4 3"}
                         label={{
-                          value: `${lvl.type === "resistance" ? "R" : "S"} ₹${lvl.price.toFixed(0)}${lvl.strength > 1 ? ` (×${lvl.strength})` : ""}`,
+                          value: `${lvl.type === "resistance" ? `R${i + 1}` : `S${i + 1}`} ₹${lvl.price.toFixed(0)}`,
                           position: lvl.type === "resistance" ? "insideTopRight" : "insideBottomRight",
                           fill: lvl.type === "resistance" ? "#f87171" : "#4ade80",
                           fontSize: 9,
