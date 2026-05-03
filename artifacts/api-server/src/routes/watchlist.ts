@@ -4,6 +4,8 @@ import { eq } from "drizzle-orm";
 import { AddToWatchlistBody, RemoveFromWatchlistParams } from "@workspace/api-zod";
 import { getOrFetchStock } from "../lib/dataRefresher.js";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
+import { checkWatchlistPullbacks, getAlertHistory } from "../lib/watchlistAlertEngine.js";
+import { runVWAPScan } from "./screener.js";
 
 const router = Router();
 
@@ -105,6 +107,27 @@ router.delete("/watchlist/:id", async (req, res) => {
   const { id } = RemoveFromWatchlistParams.parse({ id: req.params.id });
   await db.delete(watchlistTable).where(eq(watchlistTable.id, id));
   res.status(204).send();
+});
+
+// GET /api/watchlist/alerts/history — return in-memory alert history
+router.get("/watchlist/alerts/history", (_req, res) => {
+  res.json({ alerts: getAlertHistory() });
+});
+
+// GET /api/watchlist/alerts/check — manually trigger a watchlist pullback check
+router.get("/watchlist/alerts/check", async (_req, res) => {
+  try {
+    const scan      = await runVWAPScan();
+    const triggered = await checkWatchlistPullbacks(scan);
+    res.json({
+      triggered:    triggered.length,
+      alerts:       triggered,
+      scannedCount: scan.length,
+      timestamp:    new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(500).json({ error: "Check failed" });
+  }
 });
 
 export default router;

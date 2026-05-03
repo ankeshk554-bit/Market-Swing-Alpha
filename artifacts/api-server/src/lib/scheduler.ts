@@ -7,6 +7,7 @@ import { broadcastEvent } from "./sseManager.js";
 import { logger } from "./logger.js";
 import { startAutoTradeScheduler, resetDailyTradeCounts } from "./autoTradeEngine.js";
 import { runVWAPScan } from "../routes/screener.js";
+import { checkWatchlistPullbacks } from "./watchlistAlertEngine.js";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -218,6 +219,8 @@ export function startScheduler(): void {
   // Auto-trade scheduler: runs every 5 minutes during market hours
   startAutoTradeScheduler(async () => {
     const scan = await runVWAPScan();
+    // Also check watchlist for pullback alerts (fires SSE to connected clients)
+    await checkWatchlistPullbacks(scan).catch(() => {});
     return scan.map(e => ({
       symbol: e.symbol,
       score: e.score,
