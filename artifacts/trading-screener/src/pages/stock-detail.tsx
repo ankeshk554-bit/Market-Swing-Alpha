@@ -1382,7 +1382,7 @@ export default function StockDetail() {
                   <div className="space-y-1.5 text-xs">
                     <div className="flex justify-between items-center">
                       <span className="text-muted-foreground">Entry</span>
-                      <span className="font-mono">₹{entry.toFixed(2)}</span>
+                      <span className="font-mono">₹{(entry ?? 0).toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between items-center">
                       <span className="text-muted-foreground">Stop Loss</span>

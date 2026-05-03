@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useCallback } from "react";
 import { useListScreenerPresets, useRunScreener, ScreenerCriteria, useAddToWatchlist } from "@workspace/api-client-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { MarketRegimeBanner, useRegime } from "@/components/market-regime-banner";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,7 @@ import {
   Play, Loader2, Filter, TrendingUp, TrendingDown, Minus,
   Activity, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown, BarChart2,
   CheckCircle2, XCircle, MinusCircle, Info, ShieldCheck, Target,
-  Bookmark, BookmarkCheck,
+  Bookmark, BookmarkCheck, Bell,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ScreenerChartPanel } from "@/components/screener-chart-panel";
@@ -28,6 +28,7 @@ import { OrderDialog } from "@/components/order-dialog";
 import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -113,6 +114,135 @@ function WatchButton({ symbol, exchange = "NSE" }: { symbol: string; exchange?: 
         ? <BookmarkCheck className="h-3 w-3" />
         : <Bookmark className="h-3 w-3" />}
     </Button>
+  );
+}
+
+function AlertButton({ symbol, currentPrice, quickPrice, quickLabel }: {
+  symbol: string;
+  currentPrice: number;
+  quickPrice?: number;
+  quickLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [price, setPrice] = useState("");
+  const [condition, setCondition] = useState<"ABOVE" | "BELOW">("ABOVE");
+
+  const mutation = useMutation({
+    mutationFn: async (payload: { symbol: string; targetPrice: number; condition: "ABOVE" | "BELOW" }) => {
+      const r = await fetch(`${BASE}/api/alerts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? "Failed to create alert");
+      return d;
+    },
+    onSuccess: () => {
+      toast.success(`Alert set for ${symbol} at ₹${price}`);
+      setOpen(false);
+      setPrice("");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const handleOpen = (e: React.MouseEvent, prefill?: number) => {
+    e.stopPropagation();
+    const p = prefill ?? currentPrice;
+    setPrice(p.toFixed(2));
+    setCondition(p >= currentPrice ? "ABOVE" : "BELOW");
+    setOpen(true);
+  };
+
+  const handleSubmit = () => {
+    const p = parseFloat(price);
+    if (!p || p <= 0) return toast.error("Enter a valid price");
+    mutation.mutate({ symbol, targetPrice: p, condition });
+  };
+
+  return (
+    <>
+      <div className="flex items-center gap-0.5">
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-6 px-2 text-[10px] gap-1 text-muted-foreground hover:text-amber-400"
+          onClick={e => handleOpen(e)}
+          title="Set price alert"
+        >
+          <Bell className="h-3 w-3" />
+          Alert
+        </Button>
+        {quickPrice !== undefined && quickLabel && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-6 px-1.5 text-[9px] text-muted-foreground/60 hover:text-amber-400/80 border border-dashed border-muted-foreground/20 hover:border-amber-500/30"
+            onClick={e => handleOpen(e, quickPrice)}
+            title={`Quick alert at ${quickLabel} (₹${quickPrice.toFixed(2)})`}
+          >
+            @{quickLabel}
+          </Button>
+        )}
+      </div>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-sm" onClick={e => e.stopPropagation()}>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bell className="h-4 w-4 text-amber-400" />
+              Set Alert — {symbol}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="flex items-center justify-between text-sm text-muted-foreground">
+              <span>Current price</span>
+              <span className="font-mono font-medium text-foreground">₹{currentPrice.toFixed(2)}</span>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Condition</Label>
+              <Select value={condition} onValueChange={v => setCondition(v as "ABOVE" | "BELOW")}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ABOVE">Price goes ABOVE</SelectItem>
+                  <SelectItem value="BELOW">Price goes BELOW</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Target price (₹)</Label>
+              <Input
+                type="number"
+                placeholder="e.g. 1500.00"
+                value={price}
+                onChange={e => setPrice(e.target.value)}
+                step="0.05"
+              />
+            </div>
+            {price && parseFloat(price) > 0 && (
+              <div className={`text-xs px-3 py-2 rounded-md ${
+                condition === "ABOVE"
+                  ? "bg-emerald-950/40 text-emerald-400 border border-emerald-500/20"
+                  : "bg-rose-950/40 text-rose-400 border border-rose-500/20"
+              }`}>
+                Alert when {symbol} goes {condition} ₹{parseFloat(price).toFixed(2)}
+                {" "}({condition === "ABOVE" ? "+" : ""}{((parseFloat(price) - currentPrice) / currentPrice * 100).toFixed(1)}% from current)
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button
+              onClick={handleSubmit}
+              disabled={mutation.isPending || !price || parseFloat(price) <= 0}
+              className="gap-2"
+            >
+              {mutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bell className="h-4 w-4" />}
+              Set Alert
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -691,19 +821,7 @@ export default function Screener() {
                               <TableCell onClick={e => e.stopPropagation()}>
                                 <div className="flex items-center gap-1 justify-end">
                                   <WatchButton symbol={stock.symbol} />
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 px-2 text-[10px] gap-1 text-muted-foreground hover:text-primary"
-                                    onClick={e => {
-                                      e.stopPropagation();
-                                      openChart(stock.symbol, stock.name, stock.currentPrice);
-                                    }}
-                                    title="Open chart and set alert"
-                                  >
-                                    <Bell className="h-3 w-3" />
-                                    Alert
-                                  </Button>
+                                  <AlertButton symbol={stock.symbol} currentPrice={stock.currentPrice} />
                                 </div>
                               </TableCell>
                             </TableRow>
@@ -915,17 +1033,25 @@ export default function Screener() {
                               <MTFDots entry={entry} />
                             </TableCell>
                             <TableCell onClick={e => e.stopPropagation()}>
-                              <div className="flex items-center gap-0.5">
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-6 px-2 text-[10px] gap-1 text-muted-foreground hover:text-primary"
-                                  onClick={() => openChart(entry.symbol, entry.name, entry.currentPrice)}
-                                >
-                                  <BarChart2 className="h-3 w-3" />
-                                  Chart
-                                </Button>
-                                <WatchButton symbol={entry.symbol} exchange={entry.exchange === "BSE" ? "BSE" : "NSE"} />
+                              <div className="flex flex-col gap-0.5">
+                                <div className="flex items-center gap-0.5">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-[10px] gap-1 text-muted-foreground hover:text-primary"
+                                    onClick={() => openChart(entry.symbol, entry.name, entry.currentPrice)}
+                                  >
+                                    <BarChart2 className="h-3 w-3" />
+                                    Chart
+                                  </Button>
+                                  <WatchButton symbol={entry.symbol} exchange={entry.exchange === "BSE" ? "BSE" : "NSE"} />
+                                </div>
+                                <AlertButton
+                                  symbol={entry.symbol}
+                                  currentPrice={entry.currentPrice}
+                                  quickPrice={entry.vwap}
+                                  quickLabel="VWAP"
+                                />
                               </div>
                             </TableCell>
                           </TableRow>

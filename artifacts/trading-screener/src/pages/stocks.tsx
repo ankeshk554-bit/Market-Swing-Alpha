@@ -2,16 +2,21 @@ import React, { useState, useMemo } from "react";
 import { useListStocks, useAddToWatchlist } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Link } from "wouter";
 import { PriceChange } from "@/components/price-change";
 import { RsiBadge } from "@/components/rsi-badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Search, ChevronLeft, ChevronRight, X, Bookmark, BookmarkCheck } from "lucide-react";
+import { Search, ChevronLeft, ChevronRight, X, Bookmark, BookmarkCheck, Bell, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { useMutation } from "@tanstack/react-query";
+
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 function WatchButton({ symbol }: { symbol: string }) {
   const [watched, setWatched] = useState(false);
@@ -30,6 +35,114 @@ function WatchButton({ symbol }: { symbol: string }) {
     >
       {watched ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
     </Button>
+  );
+}
+
+function AlertButton({ symbol, currentPrice }: { symbol: string; currentPrice: number }) {
+  const [open, setOpen] = useState(false);
+  const [price, setPrice] = useState("");
+  const [condition, setCondition] = useState<"ABOVE" | "BELOW">("ABOVE");
+
+  const mutation = useMutation({
+    mutationFn: async (payload: { symbol: string; targetPrice: number; condition: "ABOVE" | "BELOW" }) => {
+      const r = await fetch(`${BASE}/api/alerts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? "Failed");
+      return d;
+    },
+    onSuccess: () => {
+      toast.success(`Alert set for ${symbol} at ₹${price}`);
+      setOpen(false);
+      setPrice("");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const handleOpen = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setPrice(currentPrice.toFixed(2));
+    setCondition("ABOVE");
+    setOpen(true);
+  };
+
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-7 w-7 text-muted-foreground hover:text-amber-400"
+        onClick={handleOpen}
+        title="Set price alert"
+      >
+        <Bell className="h-4 w-4" />
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-sm" onClick={e => e.stopPropagation()}>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bell className="h-4 w-4 text-amber-400" />
+              Set Alert — {symbol}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="flex items-center justify-between text-sm text-muted-foreground">
+              <span>Current price</span>
+              <span className="font-mono font-medium text-foreground">₹{currentPrice.toFixed(2)}</span>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Condition</Label>
+              <Select value={condition} onValueChange={v => setCondition(v as "ABOVE" | "BELOW")}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ABOVE">Price goes ABOVE</SelectItem>
+                  <SelectItem value="BELOW">Price goes BELOW</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Target price (₹)</Label>
+              <Input
+                type="number"
+                placeholder="e.g. 1500.00"
+                value={price}
+                onChange={e => setPrice(e.target.value)}
+                step="0.05"
+              />
+            </div>
+            {price && parseFloat(price) > 0 && (
+              <div className={`text-xs px-3 py-2 rounded-md ${
+                condition === "ABOVE"
+                  ? "bg-emerald-950/40 text-emerald-400 border border-emerald-500/20"
+                  : "bg-rose-950/40 text-rose-400 border border-rose-500/20"
+              }`}>
+                Alert when {symbol} goes {condition} ₹{parseFloat(price).toFixed(2)}
+                {" "}({condition === "ABOVE" ? "+" : ""}{((parseFloat(price) - currentPrice) / currentPrice * 100).toFixed(1)}% from current)
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button
+              onClick={() => {
+                const p = parseFloat(price);
+                if (!p || p <= 0) return toast.error("Enter a valid price");
+                mutation.mutate({ symbol, targetPrice: p, condition });
+              }}
+              disabled={mutation.isPending || !price || parseFloat(price) <= 0}
+              className="gap-2"
+            >
+              {mutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bell className="h-4 w-4" />}
+              Set Alert
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -132,7 +245,7 @@ export default function Stocks() {
                   <TableHead>RSI</TableHead>
                   <TableHead>MACD</TableHead>
                   <TableHead>Trend</TableHead>
-                  <TableHead className="w-10"></TableHead>
+                  <TableHead className="w-20"></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -194,8 +307,11 @@ export default function Stocks() {
                         <span className="text-red-500 text-xs">Below EMA50</span>
                       )}
                     </TableCell>
-                    <TableCell className="pr-4">
-                      <WatchButton symbol={stock.symbol} />
+                    <TableCell className="pr-2">
+                      <div className="flex items-center gap-0">
+                        <WatchButton symbol={stock.symbol} />
+                        <AlertButton symbol={stock.symbol} currentPrice={stock.currentPrice} />
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

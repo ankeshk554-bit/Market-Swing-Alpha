@@ -6,7 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Bell, BellOff, Trash2, Plus, TrendingUp, TrendingDown, CheckCircle } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Bell, BellOff, Trash2, Plus, TrendingUp, TrendingDown, CheckCircle, Pencil, Loader2 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -92,6 +93,27 @@ function useDeactivateAlert() {
   });
 }
 
+function useEditAlert() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, targetPrice, condition }: { id: number; targetPrice: number; condition: "ABOVE" | "BELOW" }) => {
+      const r = await fetch(`${BASE}/api/alerts/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetPrice, condition }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error ?? "Failed to update alert");
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["price-alerts"] });
+      toast.success("Alert updated");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+}
+
 const NSE_SYMBOLS = [
   "TCS","INFY","HCLTECH","WIPRO","RELIANCE","HDFCBANK","ICICIBANK","SBIN","AXISBANK",
   "HINDUNILVR","ITC","MARUTI","TATAMOTORS","SUNPHARMA","TATASTEEL","JSWSTEEL",
@@ -103,6 +125,7 @@ export default function Alerts() {
   const createAlert = useCreateAlert();
   const deleteAlert = useDeleteAlert();
   const deactivateAlert = useDeactivateAlert();
+  const editAlert = useEditAlert();
 
   const [symbol, setSymbol] = useState("");
   const [targetPrice, setTargetPrice] = useState("");
@@ -244,6 +267,7 @@ export default function Alerts() {
                     alert={alert}
                     onDelete={() => deleteAlert.mutate(alert.id)}
                     onDeactivate={() => deactivateAlert.mutate(alert.id)}
+                    onEdit={(id, tp, cond) => editAlert.mutate({ id, targetPrice: tp, condition: cond })}
                     showDeactivate
                   />
                 ))}
@@ -333,74 +357,153 @@ function AlertRow({
   alert,
   onDelete,
   onDeactivate,
+  onEdit,
   showDeactivate = false,
   triggered = false,
 }: {
   alert: PriceAlert;
   onDelete: () => void;
   onDeactivate?: () => void;
+  onEdit?: (id: number, targetPrice: number, condition: "ABOVE" | "BELOW") => void;
   showDeactivate?: boolean;
   triggered?: boolean;
 }) {
   const isAbove = alert.condition === "ABOVE";
   const dist = alert.distancePct;
+  const [editOpen, setEditOpen] = useState(false);
+  const [editPrice, setEditPrice] = useState(alert.targetPrice.toFixed(2));
+  const [editCond, setEditCond] = useState<"ABOVE" | "BELOW">(alert.condition);
 
   return (
-    <TableRow className={triggered ? "opacity-70" : ""}>
-      <TableCell className="font-medium">
-        <div>{alert.symbol}</div>
-        <div className="text-xs text-muted-foreground">{alert.name}</div>
-      </TableCell>
-      <TableCell>
-        <Badge
-          variant="outline"
-          className={`text-xs gap-1 ${isAbove ? "border-emerald-500/40 text-emerald-400" : "border-rose-500/40 text-rose-400"}`}
-        >
-          {isAbove ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
-          {isAbove ? "Crosses Above" : "Falls Below"}
-        </Badge>
-      </TableCell>
-      <TableCell className="text-right font-mono font-medium">
-        ₹{alert.targetPrice.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-      </TableCell>
-      <TableCell className="text-right font-mono text-muted-foreground">
-        {triggered
-          ? alert.triggeredPrice
-            ? `₹${alert.triggeredPrice.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
-            : "—"
-          : alert.currentPrice
-          ? `₹${alert.currentPrice.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
-          : "—"}
-      </TableCell>
-      {!triggered && (
+    <>
+      <TableRow className={triggered ? "opacity-70" : ""}>
+        <TableCell className="font-medium">
+          <div>{alert.symbol}</div>
+          <div className="text-xs text-muted-foreground">{alert.name}</div>
+        </TableCell>
+        <TableCell>
+          <Badge
+            variant="outline"
+            className={`text-xs gap-1 ${isAbove ? "border-emerald-500/40 text-emerald-400" : "border-rose-500/40 text-rose-400"}`}
+          >
+            {isAbove ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
+            {isAbove ? "Crosses Above" : "Falls Below"}
+          </Badge>
+        </TableCell>
+        <TableCell className="text-right font-mono font-medium">
+          ₹{alert.targetPrice.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+        </TableCell>
+        <TableCell className="text-right font-mono text-muted-foreground">
+          {triggered
+            ? alert.triggeredPrice
+              ? `₹${alert.triggeredPrice.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
+              : "—"
+            : alert.currentPrice
+            ? `₹${alert.currentPrice.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
+            : "—"}
+        </TableCell>
+        {!triggered && (
+          <TableCell className="text-right">
+            {dist != null ? (
+              <span className={`text-xs font-medium ${Math.abs(dist) < 2 ? "text-amber-400" : dist > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                {dist > 0 ? "+" : ""}{dist.toFixed(1)}%
+              </span>
+            ) : "—"}
+          </TableCell>
+        )}
+        {triggered && (
+          <TableCell className="text-xs text-muted-foreground">
+            {alert.triggeredAt ? new Date(alert.triggeredAt).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "short" }) : "—"}
+          </TableCell>
+        )}
+        <TableCell className="text-xs text-muted-foreground max-w-32 truncate">
+          {alert.notes ?? "—"}
+        </TableCell>
         <TableCell className="text-right">
-          {dist != null ? (
-            <span className={`text-xs font-medium ${Math.abs(dist) < 2 ? "text-amber-400" : dist > 0 ? "text-emerald-400" : "text-rose-400"}`}>
-              {dist > 0 ? "+" : ""}{dist.toFixed(1)}%
-            </span>
-          ) : "—"}
-        </TableCell>
-      )}
-      {triggered && (
-        <TableCell className="text-xs text-muted-foreground">
-          {alert.triggeredAt ? new Date(alert.triggeredAt).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "short" }) : "—"}
-        </TableCell>
-      )}
-      <TableCell className="text-xs text-muted-foreground max-w-32 truncate">
-        {alert.notes ?? "—"}
-      </TableCell>
-      <TableCell className="text-right">
-        <div className="flex justify-end gap-1">
-          {showDeactivate && onDeactivate && (
-            <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onDeactivate} title="Deactivate">
-              <BellOff className="h-3.5 w-3.5" />
+          <div className="flex justify-end gap-1">
+            {onEdit && !triggered && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-muted-foreground hover:text-primary"
+                onClick={() => {
+                  setEditPrice(alert.targetPrice.toFixed(2));
+                  setEditCond(alert.condition);
+                  setEditOpen(true);
+                }}
+                title="Edit alert"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </Button>
+            )}
+            {showDeactivate && onDeactivate && (
+              <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onDeactivate} title="Deactivate">
+                <BellOff className="h-3.5 w-3.5" />
+              </Button>
+            )}
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive" onClick={onDelete} title="Delete">
+              <Trash2 className="h-3.5 w-3.5" />
             </Button>
-          )}
-          <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive" onClick={onDelete} title="Delete">
-            <Trash2 className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </TableCell>
-    </TableRow>
+          </div>
+        </TableCell>
+      </TableRow>
+
+      {/* Edit dialog */}
+      {onEdit && (
+        <Dialog open={editOpen} onOpenChange={setEditOpen}>
+          <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Pencil className="h-4 w-4 text-primary" />
+                Edit Alert — {alert.symbol}
+              </DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4 py-2">
+              {alert.currentPrice && (
+                <div className="flex items-center justify-between text-sm text-muted-foreground">
+                  <span>Current price</span>
+                  <span className="font-mono font-medium text-foreground">₹{alert.currentPrice.toFixed(2)}</span>
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <label className="text-xs text-muted-foreground">Condition</label>
+                <Select value={editCond} onValueChange={v => setEditCond(v as "ABOVE" | "BELOW")}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ABOVE">Price goes ABOVE</SelectItem>
+                    <SelectItem value="BELOW">Price goes BELOW</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs text-muted-foreground">Target price (₹)</label>
+                <Input
+                  type="number"
+                  value={editPrice}
+                  onChange={e => setEditPrice(e.target.value)}
+                  step="0.05"
+                />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setEditOpen(false)}>Cancel</Button>
+              <Button
+                onClick={() => {
+                  const p = parseFloat(editPrice);
+                  if (!p || p <= 0) return;
+                  onEdit(alert.id, p, editCond);
+                  setEditOpen(false);
+                }}
+                disabled={!editPrice || parseFloat(editPrice) <= 0}
+                className="gap-2"
+              >
+                <Pencil className="h-4 w-4" />
+                Save Changes
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
   );
 }

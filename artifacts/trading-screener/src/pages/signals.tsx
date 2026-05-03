@@ -6,16 +6,22 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Link } from "wouter";
 import { RsiBadge } from "@/components/rsi-badge";
 import { SignalStrengthBadge } from "@/components/signal-strength-badge";
-import { Target, ShieldAlert, ArrowRight, Bookmark, BookmarkCheck, Loader2 } from "lucide-react";
+import { Target, ShieldAlert, ArrowRight, Bookmark, BookmarkCheck, Loader2, Bell } from "lucide-react";
 import type { ListSignalsType } from "@workspace/api-client-react/src/generated/api.schemas";
 import { MarketRegimeBanner, useRegime } from "@/components/market-regime-banner";
 import { BreakoutScanner } from "@/components/breakout-scanner";
 import { RsiDivergenceScanner } from "@/components/rsi-divergence-scanner";
 import { VolumeClimaxScanner } from "@/components/volume-climax-scanner";
 import { toast } from "sonner";
+import { useMutation } from "@tanstack/react-query";
+
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 function SignalWatchButton({ symbol }: { symbol: string }) {
   const [added, setAdded] = useState(false);
@@ -37,6 +43,130 @@ function SignalWatchButton({ symbol }: { symbol: string }) {
       {mut.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : added ? <BookmarkCheck className="h-3 w-3" /> : <Bookmark className="h-3 w-3" />}
       {added ? "Watching" : "Watch"}
     </Button>
+  );
+}
+
+function SignalAlertButton({
+  symbol, currentPrice, targetPrice, stopLoss,
+}: { symbol: string; currentPrice: number; targetPrice: number; stopLoss: number }) {
+  const [open, setOpen] = useState(false);
+  const [price, setPrice] = useState("");
+  const [condition, setCondition] = useState<"ABOVE" | "BELOW">("ABOVE");
+
+  const mutation = useMutation({
+    mutationFn: async (payload: { symbol: string; targetPrice: number; condition: "ABOVE" | "BELOW" }) => {
+      const r = await fetch(`${BASE}/api/alerts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? "Failed");
+      return d;
+    },
+    onSuccess: () => {
+      toast.success(`Alert set for ${symbol} at ₹${price}`);
+      setOpen(false);
+      setPrice("");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const openWith = (p: number, cond: "ABOVE" | "BELOW") => {
+    setPrice(p.toFixed(2));
+    setCondition(cond);
+    setOpen(true);
+  };
+
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        className="h-7 px-2.5 gap-1.5 text-xs text-muted-foreground hover:text-amber-400 hover:border-amber-500/40"
+        onClick={() => openWith(currentPrice, "ABOVE")}
+        title="Set price alert"
+      >
+        <Bell className="h-3 w-3" />
+        Alert
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bell className="h-4 w-4 text-amber-400" />
+              Set Alert — {symbol}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="flex items-center justify-between text-sm text-muted-foreground">
+              <span>Current price</span>
+              <span className="font-mono font-medium text-foreground">₹{currentPrice.toFixed(2)}</span>
+            </div>
+            {/* Quick-set buttons */}
+            <div className="flex gap-2 flex-wrap">
+              <button
+                onClick={() => openWith(targetPrice, "ABOVE")}
+                className="text-[10px] px-2 py-1 rounded border border-emerald-500/30 bg-emerald-950/30 text-emerald-400 hover:bg-emerald-950/60"
+              >
+                Target ₹{targetPrice.toFixed(2)}
+              </button>
+              <button
+                onClick={() => openWith(stopLoss, "BELOW")}
+                className="text-[10px] px-2 py-1 rounded border border-rose-500/30 bg-rose-950/30 text-rose-400 hover:bg-rose-950/60"
+              >
+                Stop ₹{stopLoss.toFixed(2)}
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Condition</Label>
+              <Select value={condition} onValueChange={v => setCondition(v as "ABOVE" | "BELOW")}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ABOVE">Price goes ABOVE</SelectItem>
+                  <SelectItem value="BELOW">Price goes BELOW</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Target price (₹)</Label>
+              <Input
+                type="number"
+                placeholder="e.g. 1500.00"
+                value={price}
+                onChange={e => setPrice(e.target.value)}
+                step="0.05"
+              />
+            </div>
+            {price && parseFloat(price) > 0 && (
+              <div className={`text-xs px-3 py-2 rounded-md ${
+                condition === "ABOVE"
+                  ? "bg-emerald-950/40 text-emerald-400 border border-emerald-500/20"
+                  : "bg-rose-950/40 text-rose-400 border border-rose-500/20"
+              }`}>
+                Alert when {symbol} goes {condition} ₹{parseFloat(price).toFixed(2)}
+                {" "}({condition === "ABOVE" ? "+" : ""}{((parseFloat(price) - currentPrice) / currentPrice * 100).toFixed(1)}% from current)
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button
+              onClick={() => {
+                const p = parseFloat(price);
+                if (!p || p <= 0) return toast.error("Enter a valid price");
+                mutation.mutate({ symbol, targetPrice: p, condition });
+              }}
+              disabled={mutation.isPending || !price || parseFloat(price) <= 0}
+              className="gap-2"
+            >
+              {mutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bell className="h-4 w-4" />}
+              Set Alert
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -205,18 +335,26 @@ export default function Signals() {
                   {signal.setupDescription}
                 </div>
               </CardContent>
-              <CardFooter className="pt-0 border-t mt-auto p-4 flex justify-between items-center gap-2">
-                <div className="flex items-center gap-2">
-                  <div className="text-xs text-muted-foreground font-mono">
-                    R:R 1:{signal.riskRewardRatio.toFixed(1)}
+              <CardFooter className="pt-0 border-t mt-auto p-4 flex flex-col gap-2">
+                <div className="flex items-center justify-between w-full gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="text-xs text-muted-foreground font-mono">
+                      R:R 1:{signal.riskRewardRatio.toFixed(1)}
+                    </div>
+                    <SignalWatchButton symbol={signal.symbol} />
                   </div>
-                  <SignalWatchButton symbol={signal.symbol} />
+                  <Button variant="ghost" size="sm" asChild>
+                    <Link href={`/stocks/${signal.symbol}`}>
+                      View Chart <ArrowRight className="ml-2 h-4 w-4" />
+                    </Link>
+                  </Button>
                 </div>
-                <Button variant="ghost" size="sm" asChild>
-                  <Link href={`/stocks/${signal.symbol}`}>
-                    View Chart <ArrowRight className="ml-2 h-4 w-4" />
-                  </Link>
-                </Button>
+                <SignalAlertButton
+                  symbol={signal.symbol}
+                  currentPrice={signal.currentPrice}
+                  targetPrice={signal.targetPrice}
+                  stopLoss={signal.stopLoss}
+                />
               </CardFooter>
             </Card>
           ))}

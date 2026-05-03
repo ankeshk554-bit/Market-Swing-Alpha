@@ -109,6 +109,46 @@ router.delete("/alerts/:id", async (req, res) => {
   res.status(204).send();
 });
 
+// PATCH /api/alerts/:id  — edit target price / condition
+router.patch("/alerts/:id", async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
+
+  const { targetPrice, condition } = req.body as {
+    targetPrice?: number;
+    condition?: string;
+  };
+
+  if (targetPrice !== undefined && (typeof targetPrice !== "number" || targetPrice <= 0)) {
+    res.status(400).json({ error: "targetPrice must be a positive number" }); return;
+  }
+  if (condition !== undefined && condition !== "ABOVE" && condition !== "BELOW") {
+    res.status(400).json({ error: "condition must be ABOVE or BELOW" }); return;
+  }
+
+  const updates: Record<string, unknown> = {};
+  if (targetPrice !== undefined) updates.targetPrice = targetPrice;
+  if (condition   !== undefined) updates.condition   = condition;
+
+  if (Object.keys(updates).length === 0) {
+    res.status(400).json({ error: "Nothing to update" }); return;
+  }
+
+  const [updated] = await db
+    .update(priceAlertsTable)
+    .set(updates)
+    .where(eq(priceAlertsTable.id, id))
+    .returning();
+
+  if (!updated) { res.status(404).json({ error: "Alert not found" }); return; }
+
+  res.json({
+    ...updated,
+    createdAt: updated.createdAt.toISOString(),
+    triggeredAt: updated.triggeredAt?.toISOString() ?? null,
+  });
+});
+
 // PATCH /api/alerts/:id/deactivate
 router.patch("/alerts/:id/deactivate", async (req, res) => {
   const id = parseInt(req.params.id, 10);
