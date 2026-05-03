@@ -152,6 +152,13 @@ export async function executeTrigger(
   const isDryRun = action.type === "ALERT_ONLY";
   const shoonyaStatus = getShoonyaStatus();
 
+  // Fetch current price (used for both capital_pct sizing AND P&L tracking)
+  let fillPrice: number | null = null;
+  try {
+    const bars = await fetchHistoricalBars(`${symbol}.NS`, "1mo");
+    if (bars.length) fillPrice = bars[bars.length - 1].close;
+  } catch { /* non-fatal */ }
+
   // Determine quantity
   let qty = action.quantity ?? 1;
   if (action.quantityMode === "capital_pct" && action.capitalPct) {
@@ -159,8 +166,7 @@ export async function executeTrigger(
       const funds = await getFunds();
       if (funds.ok && funds.funds) {
         const available = parseFloat(funds.funds.cash ?? funds.funds.marginAvailable ?? "10000");
-        const bars = await fetchHistoricalBars(`${symbol}.NS`, "1mo");
-        const price = bars.length ? bars[bars.length - 1].close : 100;
+        const price = fillPrice ?? 100;
         qty = Math.max(1, Math.floor((available * action.capitalPct / 100) / price));
       }
     } catch { /* fallback to qty=1 */ }
@@ -211,7 +217,7 @@ export async function executeTrigger(
     triggerReason: reason,
     orderId: orderId ?? null,
     status: logStatus,
-    price: null,
+    price: fillPrice,
     quantity: qty,
     error: logError ?? null,
   });

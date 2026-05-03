@@ -56,6 +56,39 @@ interface AutoTradeRule {
   createdAt: string;
 }
 
+interface DailyPosition {
+  symbol: string;
+  buyOrders: number;
+  sellOrders: number;
+  totalBuyQty: number;
+  totalSellQty: number;
+  netQty: number;
+  avgEntryPrice: number | null;
+  avgExitPrice: number | null;
+  currentPrice: number | null;
+  investedAmount: number;
+  currentValue: number;
+  unrealizedPnl: number;
+  unrealizedPnlPct: number;
+  realizedPnl: number;
+  orders: Array<{ action: string; qty: number; price: number | null; orderId: string | null; time: string }>;
+}
+
+interface DailyPnl {
+  date: string;
+  totalOrders: number;
+  buyOrders: number;
+  sellOrders: number;
+  totalInvested: number;
+  currentValue: number;
+  unrealizedPnl: number;
+  unrealizedPnlPct: number;
+  realizedPnl: number;
+  totalPnl: number;
+  totalPnlPct: number;
+  positions: DailyPosition[];
+}
+
 interface SchedulerStatus {
   running: boolean;
   lastCheckAt: string | null;
@@ -102,6 +135,190 @@ function statusColor(status: string) {
     case "FAILED": return "text-rose-400 bg-rose-950/30 border-rose-500/40";
     default: return "text-muted-foreground bg-muted/20 border-border";
   }
+}
+
+// ─── Formatters ───────────────────────────────────────────────────────────────
+
+function fmt(n: number) {
+  return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2, minimumFractionDigits: 2 }).format(n);
+}
+function fmtPct(n: number) {
+  return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
+}
+function pnlColor(n: number) {
+  return n > 0 ? "text-emerald-400" : n < 0 ? "text-rose-400" : "text-muted-foreground";
+}
+
+// ─── Daily P&L Card ───────────────────────────────────────────────────────────
+
+function DailyPnlCard({ data, isLoading, onRefresh }: {
+  data: DailyPnl | undefined;
+  isLoading: boolean;
+  onRefresh: () => void;
+}) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  if (isLoading) {
+    return (
+      <Card>
+        <CardContent className="p-4 space-y-3">
+          <Skeleton className="h-6 w-40" />
+          <div className="grid grid-cols-4 gap-3">
+            {[1,2,3,4].map(i => <Skeleton key={i} className="h-14" />)}
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const totalPnl = data?.totalPnl ?? 0;
+  const totalPnlPct = data?.totalPnlPct ?? 0;
+  const hasOrders = (data?.totalOrders ?? 0) > 0;
+
+  return (
+    <Card className={`border transition-colors ${totalPnl > 0 ? "border-emerald-500/20 bg-emerald-950/5" : totalPnl < 0 ? "border-rose-500/20 bg-rose-950/5" : "border-border"}`}>
+      <CardContent className="p-4">
+        {/* Header row */}
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="h-4 w-4 text-muted-foreground" />
+            <span className="text-sm font-semibold">Today's Auto-Trade P&amp;L</span>
+            {data?.date && (
+              <span className="text-[10px] text-muted-foreground/60 font-mono">{data.date}</span>
+            )}
+          </div>
+          <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={onRefresh}>
+            <RefreshCw className="h-3 w-3" />
+          </Button>
+        </div>
+
+        {/* Big P&L number */}
+        <div className="flex items-end gap-3 mb-4">
+          <div>
+            <p className="text-[10px] text-muted-foreground/70 uppercase tracking-wide mb-0.5">Total P&amp;L</p>
+            <p className={`text-3xl font-bold tabular-nums ${pnlColor(totalPnl)}`}>
+              {totalPnl >= 0 ? "+" : ""}₹{fmt(Math.abs(totalPnl))}
+            </p>
+          </div>
+          {hasOrders && (
+            <p className={`text-sm font-semibold mb-1 ${pnlColor(totalPnlPct)}`}>
+              {fmtPct(totalPnlPct)}
+            </p>
+          )}
+        </div>
+
+        {/* Stats grid */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+          {[
+            { label: "Invested", value: hasOrders ? `₹${fmt(data!.totalInvested)}` : "—", sub: `${data?.buyOrders ?? 0} buy order${(data?.buyOrders ?? 0) !== 1 ? "s" : ""}` },
+            { label: "Current Value", value: hasOrders ? `₹${fmt(data!.currentValue)}` : "—", sub: `${data?.positions.length ?? 0} position${(data?.positions.length ?? 0) !== 1 ? "s" : ""}` },
+            { label: "Unrealized", value: hasOrders ? `₹${fmt(data!.unrealizedPnl)}` : "—", pnl: data?.unrealizedPnl ?? 0, sub: hasOrders ? fmtPct(data!.unrealizedPnlPct) : "" },
+            { label: "Realized", value: hasOrders ? `₹${fmt(data!.realizedPnl)}` : "—", pnl: data?.realizedPnl ?? 0, sub: `${data?.sellOrders ?? 0} sell order${(data?.sellOrders ?? 0) !== 1 ? "s" : ""}` },
+          ].map(s => (
+            <div key={s.label} className="rounded-lg bg-muted/20 border border-border/40 p-2.5">
+              <p className="text-[9px] text-muted-foreground/70 uppercase tracking-wide">{s.label}</p>
+              <p className={`text-sm font-bold tabular-nums mt-0.5 ${s.pnl !== undefined ? pnlColor(s.pnl) : "text-foreground"}`}>{s.value}</p>
+              {s.sub && <p className="text-[10px] text-muted-foreground/60 mt-0.5">{s.sub}</p>}
+            </div>
+          ))}
+        </div>
+
+        {/* Positions table */}
+        {hasOrders && data!.positions.length > 0 ? (
+          <div className="space-y-1.5">
+            <p className="text-[10px] text-muted-foreground/70 uppercase tracking-wide font-medium mb-2">Positions</p>
+            {data!.positions.map(pos => {
+              const isOpen = expanded === pos.symbol;
+              const netPnl = pos.unrealizedPnl + pos.realizedPnl;
+              return (
+                <div key={pos.symbol} className="rounded-lg border border-border/40 overflow-hidden">
+                  <button
+                    className="w-full flex items-center justify-between px-3 py-2 hover:bg-muted/20 transition-colors text-left"
+                    onClick={() => setExpanded(isOpen ? null : pos.symbol)}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="font-mono text-xs font-semibold">{pos.symbol}</span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {pos.netQty > 0 && (
+                          <Badge className="text-[9px] px-1.5 py-0 bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                            LONG {pos.netQty}
+                          </Badge>
+                        )}
+                        {pos.netQty === 0 && pos.totalBuyQty > 0 && (
+                          <Badge className="text-[9px] px-1.5 py-0 bg-muted/30 text-muted-foreground border border-border">
+                            FLAT
+                          </Badge>
+                        )}
+                        {pos.netQty < 0 && (
+                          <Badge className="text-[9px] px-1.5 py-0 bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                            SHORT {Math.abs(pos.netQty)}
+                          </Badge>
+                        )}
+                        {pos.avgEntryPrice !== null && (
+                          <span className="text-[10px] text-muted-foreground">avg ₹{fmt(pos.avgEntryPrice)}</span>
+                        )}
+                        {pos.currentPrice !== null && (
+                          <span className="text-[10px] text-muted-foreground">→ ₹{fmt(pos.currentPrice)}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right">
+                        <p className={`text-xs font-bold tabular-nums ${pnlColor(netPnl)}`}>
+                          {netPnl >= 0 ? "+" : ""}₹{fmt(Math.abs(netPnl))}
+                        </p>
+                        {pos.unrealizedPnlPct !== 0 && (
+                          <p className={`text-[9px] ${pnlColor(pos.unrealizedPnlPct)}`}>{fmtPct(pos.unrealizedPnlPct)}</p>
+                        )}
+                      </div>
+                      <span className={`text-[10px] text-muted-foreground transition-transform ${isOpen ? "rotate-180" : ""}`}>▼</span>
+                    </div>
+                  </button>
+
+                  {/* Expanded order detail */}
+                  {isOpen && (
+                    <div className="border-t border-border/30 px-3 py-2 bg-muted/10 space-y-1.5">
+                      <p className="text-[9px] uppercase tracking-wide text-muted-foreground/60 mb-1">Order history today</p>
+                      {pos.orders.map((o, i) => (
+                        <div key={i} className="flex items-center gap-2 text-[10px]">
+                          <span className={`font-bold ${o.action === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>{o.action}</span>
+                          <span className="text-muted-foreground">{o.qty} shares</span>
+                          {o.price !== null && <span className="text-muted-foreground">@ ₹{fmt(o.price)}</span>}
+                          {o.orderId && <span className="font-mono text-muted-foreground/50">#{o.orderId}</span>}
+                          <span className="ml-auto text-muted-foreground/50">{timeAgo(o.time)}</span>
+                        </div>
+                      ))}
+                      <div className="pt-1.5 border-t border-border/20 grid grid-cols-2 gap-x-4 gap-y-0.5">
+                        {pos.unrealizedPnl !== 0 && (
+                          <>
+                            <span className="text-[9px] text-muted-foreground/60">Unrealized P&amp;L</span>
+                            <span className={`text-[9px] font-semibold text-right ${pnlColor(pos.unrealizedPnl)}`}>{pos.unrealizedPnl >= 0 ? "+" : ""}₹{fmt(Math.abs(pos.unrealizedPnl))}</span>
+                          </>
+                        )}
+                        {pos.realizedPnl !== 0 && (
+                          <>
+                            <span className="text-[9px] text-muted-foreground/60">Realized P&amp;L</span>
+                            <span className={`text-[9px] font-semibold text-right ${pnlColor(pos.realizedPnl)}`}>{pos.realizedPnl >= 0 ? "+" : ""}₹{fmt(Math.abs(pos.realizedPnl))}</span>
+                          </>
+                        )}
+                        <span className="text-[9px] text-muted-foreground/60">Invested</span>
+                        <span className="text-[9px] text-right text-muted-foreground">₹{fmt(pos.investedAmount)}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : !hasOrders ? (
+          <div className="flex items-center gap-2 text-[11px] text-muted-foreground/60 py-2">
+            <Activity className="h-3.5 w-3.5" />
+            <span>No auto-trade orders placed today — positions will appear here once the scheduler fires.</span>
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
 }
 
 // ─── Countdown hook ───────────────────────────────────────────────────────────
@@ -632,6 +849,17 @@ export default function AutoTrade() {
     staleTime: 15_000,
   });
 
+  const { data: pnlData, isLoading: pnlLoading, refetch: refetchPnl } = useQuery<DailyPnl>({
+    queryKey: ["autotrade-daily-pnl"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/autotrade/daily-pnl`);
+      if (!r.ok) throw new Error("Failed");
+      return r.json();
+    },
+    refetchInterval: 5 * 60 * 1000,
+    staleTime: 2 * 60 * 1000,
+  });
+
   const checkNowMutation = useMutation({
     mutationFn: async () => {
       const r = await fetch(`${BASE}/api/autotrade/check-now`, { method: "POST" });
@@ -642,6 +870,7 @@ export default function AutoTrade() {
       toast.success(`Scheduler check complete — ${data.schedulerStatus?.lastCheckResults?.triggersFired ?? 0} triggers fired`);
       qc.invalidateQueries({ queryKey: ["autotrade-logs"] });
       qc.invalidateQueries({ queryKey: ["autotrade-rules"] });
+      qc.invalidateQueries({ queryKey: ["autotrade-daily-pnl"] });
       refetchScheduler();
     },
     onError: () => toast.error("Manual check failed"),
@@ -751,6 +980,13 @@ export default function AutoTrade() {
           </Card>
         ))}
       </div>
+
+      {/* Daily P&L summary */}
+      <DailyPnlCard
+        data={pnlData}
+        isLoading={pnlLoading}
+        onRefresh={() => refetchPnl()}
+      />
 
       {/* Scheduler status */}
       <SchedulerStatusCard

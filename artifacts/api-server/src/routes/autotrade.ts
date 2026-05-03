@@ -1,9 +1,10 @@
 import { Router } from "express";
 import { db, autoTradeRulesTable, autoTradeLogsTable } from "@workspace/db";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, and, gte } from "drizzle-orm";
 import { z } from "zod/v4";
 import { logger } from "../lib/logger.js";
 import { executeTrigger, getAutoTradeStatus } from "../lib/autoTradeEngine.js";
+import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
 
 const router = Router();
 
@@ -98,6 +99,175 @@ router.post("/autotrade/rules/:id/trigger", async (req, res) => {
 
   const result = await executeTrigger(rule, symbol, "Manual trigger from UI");
   res.json(result);
+});
+
+// GET /api/autotrade/daily-pnl — today's auto-trade P&L summary
+router.get("/autotrade/daily-pnl", async (_req, res) => {
+  try {
+    // IST midnight today
+    const nowIST = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    const todayIST = new Date(Date.UTC(nowIST.getUTCFullYear(), nowIST.getUTCMonth(), nowIST.getUTCDate()));
+    const todayCutoff = new Date(todayIST.getTime() - 5.5 * 60 * 60 * 1000); // back to UTC
+
+    const todayLogs = await db
+      .select()
+      .from(autoTradeLogsTable)
+      .where(and(eq(autoTradeLogsTable.status, "ORDER_PLACED"), gte(autoTradeLogsTable.createdAt, todayCutoff)))
+      .orderBy(desc(autoTradeLogsTable.createdAt));
+
+    if (todayLogs.length === 0) {
+      res.json({
+        date: nowIST.toISOString().split("T")[0],
+        totalOrders: 0,
+        buyOrders: 0,
+        sellOrders: 0,
+        totalInvested: 0,
+        currentValue: 0,
+        unrealizedPnl: 0,
+        unrealizedPnlPct: 0,
+        realizedPnl: 0,
+        totalPnl: 0,
+        positions: [],
+      });
+      return;
+    }
+
+    // Fetch current prices for each unique symbol
+    const uniqueSymbols = [...new Set(todayLogs.map(l => l.symbol))];
+    const currentPrices: Record<string, number> = {};
+    await Promise.all(
+      uniqueSymbols.map(async sym => {
+        try {
+          const bars = await fetchHistoricalBars(`${sym}.NS`, "1mo");
+          if (bars.length) currentPrices[sym] = bars[bars.length - 1].close;
+        } catch { /* skip */ }
+      })
+    );
+
+    // Build per-symbol position summary
+    type PositionSummary = {
+      symbol: string;
+      buyOrders: number;
+      sellOrders: number;
+      totalBuyQty: number;
+      totalSellQty: number;
+      avgEntryPrice: number | null;
+      avgExitPrice: number | null;
+      currentPrice: number | null;
+      investedAmount: number;
+      currentValue: number;
+      unrealizedPnl: number;
+      unrealizedPnlPct: number;
+      realizedPnl: number;
+      netQty: number;
+      orders: Array<{ action: string; qty: number; price: number | null; orderId: string | null; time: string }>;
+    };
+
+    const posMap: Record<string, PositionSummary> = {};
+    for (const log of todayLogs) {
+      if (!posMap[log.symbol]) {
+        posMap[log.symbol] = {
+          symbol: log.symbol,
+          buyOrders: 0, sellOrders: 0,
+          totalBuyQty: 0, totalSellQty: 0,
+          avgEntryPrice: null, avgExitPrice: null,
+          currentPrice: currentPrices[log.symbol] ?? null,
+          investedAmount: 0, currentValue: 0,
+          unrealizedPnl: 0, unrealizedPnlPct: 0,
+          realizedPnl: 0, netQty: 0,
+          orders: [],
+        };
+      }
+      const pos = posMap[log.symbol];
+      const qty = log.quantity ?? 0;
+      const price = log.price ?? null;
+
+      pos.orders.push({ action: log.action, qty, price, orderId: log.orderId ?? null, time: log.createdAt.toISOString() });
+
+      if (log.action === "BUY") {
+        pos.buyOrders++;
+        pos.totalBuyQty += qty;
+        const cost = (price ?? 0) * qty;
+        pos.investedAmount += cost;
+        // Weighted average entry
+        if (price !== null) {
+          pos.avgEntryPrice = pos.avgEntryPrice === null
+            ? price
+            : (pos.avgEntryPrice * (pos.totalBuyQty - qty) + price * qty) / pos.totalBuyQty;
+        }
+      } else if (log.action === "SELL") {
+        pos.sellOrders++;
+        pos.totalSellQty += qty;
+        if (price !== null) {
+          pos.avgExitPrice = pos.avgExitPrice === null
+            ? price
+            : (pos.avgExitPrice * (pos.totalSellQty - qty) + price * qty) / pos.totalSellQty;
+        }
+      }
+    }
+
+    // Calculate P&L for each position
+    let totalInvested = 0;
+    let totalCurrentValue = 0;
+    let totalUnrealized = 0;
+    let totalRealized = 0;
+
+    const positions = Object.values(posMap).map(pos => {
+      const netQty = pos.totalBuyQty - pos.totalSellQty;
+      pos.netQty = netQty;
+
+      // Unrealized: open long = net qty × (current - avg_entry)
+      if (netQty > 0 && pos.avgEntryPrice !== null && pos.currentPrice !== null) {
+        pos.currentValue = netQty * pos.currentPrice;
+        pos.unrealizedPnl = (pos.currentPrice - pos.avgEntryPrice) * netQty;
+        pos.unrealizedPnlPct = (pos.unrealizedPnl / (pos.avgEntryPrice * netQty)) * 100;
+      }
+
+      // Realized: matched sells × (exit - entry)
+      const matchedQty = Math.min(pos.totalBuyQty, pos.totalSellQty);
+      if (matchedQty > 0 && pos.avgEntryPrice !== null && pos.avgExitPrice !== null) {
+        pos.realizedPnl = (pos.avgExitPrice - pos.avgEntryPrice) * matchedQty;
+      }
+
+      totalInvested += pos.investedAmount;
+      totalCurrentValue += pos.currentValue;
+      totalUnrealized += pos.unrealizedPnl;
+      totalRealized += pos.realizedPnl;
+
+      return pos;
+    });
+
+    const totalPnl = totalUnrealized + totalRealized;
+    const totalPnlPct = totalInvested > 0 ? (totalPnl / totalInvested) * 100 : 0;
+
+    res.json({
+      date: nowIST.toISOString().split("T")[0],
+      totalOrders: todayLogs.length,
+      buyOrders: todayLogs.filter(l => l.action === "BUY").length,
+      sellOrders: todayLogs.filter(l => l.action === "SELL").length,
+      totalInvested: parseFloat(totalInvested.toFixed(2)),
+      currentValue: parseFloat(totalCurrentValue.toFixed(2)),
+      unrealizedPnl: parseFloat(totalUnrealized.toFixed(2)),
+      unrealizedPnlPct: parseFloat((totalInvested > 0 ? (totalUnrealized / totalInvested) * 100 : 0).toFixed(2)),
+      realizedPnl: parseFloat(totalRealized.toFixed(2)),
+      totalPnl: parseFloat(totalPnl.toFixed(2)),
+      totalPnlPct: parseFloat(totalPnlPct.toFixed(2)),
+      positions: positions.map(p => ({
+        ...p,
+        investedAmount: parseFloat(p.investedAmount.toFixed(2)),
+        currentValue: parseFloat(p.currentValue.toFixed(2)),
+        unrealizedPnl: parseFloat(p.unrealizedPnl.toFixed(2)),
+        unrealizedPnlPct: parseFloat(p.unrealizedPnlPct.toFixed(2)),
+        realizedPnl: parseFloat(p.realizedPnl.toFixed(2)),
+        avgEntryPrice: p.avgEntryPrice !== null ? parseFloat(p.avgEntryPrice.toFixed(2)) : null,
+        avgExitPrice: p.avgExitPrice !== null ? parseFloat(p.avgExitPrice.toFixed(2)) : null,
+        currentPrice: p.currentPrice !== null ? parseFloat(p.currentPrice.toFixed(2)) : null,
+      })),
+    });
+  } catch (err: any) {
+    logger.error({ err }, "daily-pnl route error");
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // POST /api/autotrade/check-now — manually fire a scheduler check cycle
