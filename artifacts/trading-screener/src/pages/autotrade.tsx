@@ -22,7 +22,7 @@ import {
 import { useNotificationPermission } from "@/hooks/use-notification-permission";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
-  ReferenceLine, Cell,
+  ReferenceLine, Cell, AreaChart, Area,
 } from "recharts";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -1213,6 +1213,86 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
                         </div>
                       ))}
                     </div>
+
+                    {/* ── Equity Curve ── */}
+                    {(() => {
+                      let cum = 0;
+                      const chartData = [
+                        { date: "Start", cumPnl: 0, pnlPct: null as number | null, exitReason: null as string | null },
+                        ...result.trades.map(t => {
+                          cum = parseFloat((cum + t.pnlPct).toFixed(2));
+                          return { date: t.exitDate.slice(5), cumPnl: cum, pnlPct: t.pnlPct, exitReason: t.exitReason };
+                        }),
+                      ];
+                      const isPositive = cum >= 0;
+                      const color = isPositive ? "#34d399" : "#f87171";
+                      const gradId = `eq-${isPositive ? "g" : "r"}`;
+                      const yMin = Math.min(0, ...chartData.map(d => d.cumPnl));
+                      const yMax = Math.max(0, ...chartData.map(d => d.cumPnl));
+                      const pad = Math.max((yMax - yMin) * 0.12, 0.5);
+                      return (
+                        <div className="rounded-lg border bg-card/50 p-3">
+                          <div className="flex items-center justify-between mb-2">
+                            <p className="text-[10px] text-muted-foreground font-medium">Cumulative P&L Curve</p>
+                            <span className={`text-[10px] font-bold ${isPositive ? "text-emerald-400" : "text-rose-400"}`}>
+                              {cum > 0 ? "+" : ""}{cum.toFixed(2)}% total
+                            </span>
+                          </div>
+                          <ResponsiveContainer width="100%" height={120}>
+                            <AreaChart data={chartData} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
+                              <defs>
+                                <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="5%"  stopColor={color} stopOpacity={0.25} />
+                                  <stop offset="95%" stopColor={color} stopOpacity={0.02} />
+                                </linearGradient>
+                              </defs>
+                              <XAxis
+                                dataKey="date"
+                                tick={{ fontSize: 9, fill: "#6b7280" }}
+                                tickLine={false}
+                                axisLine={false}
+                                interval="preserveStartEnd"
+                              />
+                              <YAxis
+                                domain={[yMin - pad, yMax + pad]}
+                                tick={{ fontSize: 9, fill: "#6b7280" }}
+                                tickLine={false}
+                                axisLine={false}
+                                tickFormatter={v => `${v > 0 ? "+" : ""}${v.toFixed(1)}%`}
+                                width={44}
+                              />
+                              <Tooltip
+                                contentStyle={{ background: "#0f172a", border: "1px solid #1e293b", borderRadius: 6, fontSize: 11 }}
+                                labelStyle={{ color: "#94a3b8", fontSize: 10 }}
+                                formatter={(value: number, _name: string, props: any) => {
+                                  const lines: [string, string][] = [
+                                    [`${value > 0 ? "+" : ""}${value.toFixed(2)}%`, "Cumulative P&L"],
+                                  ];
+                                  if (props.payload?.pnlPct != null) {
+                                    lines.push([`${props.payload.pnlPct > 0 ? "+" : ""}${props.payload.pnlPct}%`, "Trade P&L"]);
+                                  }
+                                  if (props.payload?.exitReason) {
+                                    lines.push([props.payload.exitReason, "Exit"]);
+                                  }
+                                  return lines;
+                                }}
+                              />
+                              <ReferenceLine y={0} stroke="#374151" strokeDasharray="3 3" />
+                              <Area
+                                type="monotone"
+                                dataKey="cumPnl"
+                                stroke={color}
+                                strokeWidth={1.5}
+                                fill={`url(#${gradId})`}
+                                dot={false}
+                                activeDot={{ r: 3, fill: color }}
+                                isAnimationActive={false}
+                              />
+                            </AreaChart>
+                          </ResponsiveContainer>
+                        </div>
+                      );
+                    })()}
 
                     <div className="flex flex-wrap gap-1.5 text-[10px]">
                       <span className="rounded-full border border-rose-500/30 bg-rose-950/20 px-2 py-0.5 text-rose-300">SL exits: {result.stopLossCount}</span>
