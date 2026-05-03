@@ -601,6 +601,260 @@ router.get("/autotrade/export-csv", async (req, res) => {
   }
 });
 
+// ─── Backtest helpers ──────────────────────────────────────────────────────────
+
+function btRollingEma(closes: number[], period: number): (number | null)[] {
+  const n = closes.length;
+  const result: (number | null)[] = Array(n).fill(null);
+  if (n < period) return result;
+  const k = 2 / (period + 1);
+  let prev = closes.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  result[period - 1] = prev;
+  for (let i = period; i < n; i++) {
+    prev = closes[i] * k + prev * (1 - k);
+    result[i] = prev;
+  }
+  return result;
+}
+
+interface BarIndicators {
+  ema20: number | null;
+  ema50: number | null;
+  volumeAvg20: number | null;
+  macdHist: number | null;
+}
+
+function computeBarIndicators(closes: number[], volumes: number[]): BarIndicators[] {
+  const n = closes.length;
+  const e20 = btRollingEma(closes, 20);
+  const e50 = btRollingEma(closes, 50);
+  const e12 = btRollingEma(closes, 12);
+  const e26 = btRollingEma(closes, 26);
+
+  // Volume SMA20
+  const volAvg: (number | null)[] = Array(n).fill(null);
+  for (let i = 19; i < n; i++) {
+    volAvg[i] = volumes.slice(i - 19, i + 1).reduce((a, b) => a + b, 0) / 20;
+  }
+
+  // MACD line = EMA12 - EMA26
+  const macdLine: (number | null)[] = Array(n).fill(null);
+  for (let i = 0; i < n; i++) {
+    if (e12[i] !== null && e26[i] !== null) macdLine[i] = e12[i]! - e26[i]!;
+  }
+
+  // Signal = EMA9 of macdLine
+  const macdNonNull: { idx: number; val: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    if (macdLine[i] !== null) macdNonNull.push({ idx: i, val: macdLine[i]! });
+  }
+  const signalArr: (number | null)[] = Array(n).fill(null);
+  if (macdNonNull.length >= 9) {
+    const k9 = 2 / 10;
+    let s = macdNonNull.slice(0, 9).reduce((a, b) => a + b.val, 0) / 9;
+    signalArr[macdNonNull[8].idx] = s;
+    for (let j = 9; j < macdNonNull.length; j++) {
+      s = macdNonNull[j].val * k9 + s * (1 - k9);
+      signalArr[macdNonNull[j].idx] = s;
+    }
+  }
+
+  return Array.from({ length: n }, (_, i) => ({
+    ema20: e20[i],
+    ema50: e50[i],
+    volumeAvg20: volAvg[i],
+    macdHist:
+      macdLine[i] !== null && signalArr[i] !== null
+        ? macdLine[i]! - signalArr[i]!
+        : null,
+  }));
+}
+
+// POST /api/autotrade/backtest — replay rule conditions against up-to-1y of bar data
+const BacktestBodySchema = z.object({
+  ruleId:           z.number().int().optional(),
+  symbol:           z.string().min(1),
+  lookbackDays:     z.number().int().min(10).max(365).default(90),
+  maxHoldingDays:   z.number().int().min(1).max(60).default(10),
+  stopLossPct:      z.number().min(0.1).max(50).nullable().optional(),
+  takeProfitPct:    z.number().min(0.1).max(200).nullable().optional(),
+  minVwapScore:     z.number().optional(),
+  requireAboveVwap: z.boolean().optional(),
+  requireMtfFull:   z.boolean().optional(),
+  requirePullback:  z.boolean().optional(),
+  requireBuyFlow:   z.boolean().optional(),
+});
+
+router.post("/autotrade/backtest", async (req, res) => {
+  const parsed = BacktestBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Validation failed", details: parsed.error.issues });
+    return;
+  }
+
+  let { ruleId, symbol, lookbackDays, maxHoldingDays, stopLossPct, takeProfitPct,
+        minVwapScore, requireAboveVwap, requireMtfFull, requirePullback, requireBuyFlow } = parsed.data;
+
+  if (ruleId) {
+    const [rule] = await db.select().from(autoTradeRulesTable).where(eq(autoTradeRulesTable.id, ruleId));
+    if (rule) {
+      const c = rule.conditions as Record<string, any>;
+      if (minVwapScore     === undefined) minVwapScore     = c.minVwapScore;
+      if (requireAboveVwap === undefined) requireAboveVwap = c.requireAboveVwap;
+      if (requireMtfFull   === undefined) requireMtfFull   = c.requireMtfFull;
+      if (requirePullback  === undefined) requirePullback  = c.requirePullback;
+      if (requireBuyFlow   === undefined) requireBuyFlow   = c.requireBuyFlow;
+      if (!stopLossPct)   stopLossPct   = rule.stopLossPct;
+      if (!takeProfitPct) takeProfitPct = rule.takeProfitPct;
+    }
+  }
+
+  const allBars = await fetchHistoricalBars(`${symbol}.NS`, "1y");
+  if (allBars.length < 60) {
+    res.status(422).json({ error: `Insufficient price history for ${symbol} (${allBars.length} bars, need ≥60). Check the symbol is correct.` });
+    return;
+  }
+
+  const closes  = allBars.map(b => b.close);
+  const volumes = allBars.map(b => b.volume);
+  const indArr  = computeBarIndicators(closes, volumes);
+
+  const lookbackStart = new Date();
+  lookbackStart.setDate(lookbackStart.getDate() - lookbackDays);
+  const lookbackStartStr = lookbackStart.toISOString().split("T")[0];
+
+  type ExitReason = "Stop Loss" | "Take Profit" | "Time Exit";
+  interface Trade {
+    symbol: string;
+    entryDate: string;
+    entryPrice: number;
+    exitDate: string;
+    exitPrice: number;
+    holdingDays: number;
+    pnlPct: number;
+    exitReason: ExitReason;
+  }
+
+  const trades: Trade[] = [];
+  let inTrade = false;
+  let entryBarIdx = -1;
+  let entryPrice  = 0;
+
+  for (let i = 50; i < allBars.length; i++) {
+    const bar = allBars[i];
+    const ind = indArr[i];
+
+    // ── Manage open trade ──
+    if (inTrade) {
+      const holdingDays = i - entryBarIdx;
+      if (holdingDays === 0) continue; // entry bar itself — skip exit check
+
+      let exitPrice: number = bar.close;
+      let exitReason: ExitReason = "Time Exit";
+      let exited = false;
+
+      if (!exited && stopLossPct != null) {
+        const slPrice = entryPrice * (1 - stopLossPct / 100);
+        if (bar.low <= slPrice) {
+          exitPrice = parseFloat(Math.max(bar.open, slPrice).toFixed(2));
+          exitReason = "Stop Loss";
+          exited = true;
+        }
+      }
+      if (!exited && takeProfitPct != null) {
+        const tpPrice = entryPrice * (1 + takeProfitPct / 100);
+        if (bar.high >= tpPrice) {
+          exitPrice = parseFloat(tpPrice.toFixed(2));
+          exitReason = "Take Profit";
+          exited = true;
+        }
+      }
+      if (!exited && holdingDays >= maxHoldingDays) {
+        exitPrice  = bar.close;
+        exitReason = "Time Exit";
+        exited = true;
+      }
+
+      if (exited) {
+        const pnlPct = ((exitPrice - entryPrice) / entryPrice) * 100;
+        trades.push({
+          symbol,
+          entryDate:   allBars[entryBarIdx].date,
+          entryPrice:  parseFloat(entryPrice.toFixed(2)),
+          exitDate:    bar.date,
+          exitPrice,
+          holdingDays,
+          pnlPct:      parseFloat(pnlPct.toFixed(2)),
+          exitReason,
+        });
+        inTrade = false;
+      }
+      continue;
+    }
+
+    // ── Only scan for entries within lookback window ──
+    if (bar.date < lookbackStartStr) continue;
+
+    const { ema20, ema50, volumeAvg20, macdHist } = ind;
+    if (ema20 === null || ema50 === null) continue;
+
+    const aboveEma20     = bar.close > ema20;
+    const ema20AboveEma50 = ema20 > ema50;
+    const nearEma20      = bar.close >= ema20 * 0.97 && bar.close <= ema20 * 1.05;
+    const highVolume     = volumeAvg20 !== null && bar.volume > volumeAvg20 * 1.2;
+    const macdPos        = macdHist !== null && macdHist > 0;
+
+    // Composite score (proxy for VWAP score, 0–6)
+    let score = 0;
+    if (aboveEma20)      score++;
+    if (ema20AboveEma50) score++;
+    if (bar.close > ema50) score++;
+    if (highVolume)      score++;
+    if (macdPos)         score++;
+    if (nearEma20)       score++;
+
+    let passes = true;
+    if (minVwapScore     !== undefined && score < minVwapScore) passes = false;
+    if (requireAboveVwap && !aboveEma20)      passes = false;
+    if (requireMtfFull   && !ema20AboveEma50) passes = false;
+    if (requirePullback  && !nearEma20)       passes = false;
+    if (requireBuyFlow   && !highVolume)      passes = false;
+
+    if (passes) {
+      // Enter at next bar's open
+      const nextIdx = i + 1;
+      if (nextIdx < allBars.length) {
+        inTrade     = true;
+        entryBarIdx = nextIdx;
+        entryPrice  = allBars[nextIdx].open;
+      }
+    }
+  }
+
+  const wins   = trades.filter(t => t.pnlPct > 0).length;
+  const losses = trades.filter(t => t.pnlPct <= 0).length;
+  const totalPnl = parseFloat(trades.reduce((s, t) => s + t.pnlPct, 0).toFixed(2));
+
+  res.json({
+    symbol, lookbackDays, maxHoldingDays,
+    stopLossPct: stopLossPct ?? null,
+    takeProfitPct: takeProfitPct ?? null,
+    totalTrades: trades.length,
+    wins, losses,
+    winRate:       trades.length ? parseFloat(((wins / trades.length) * 100).toFixed(1)) : 0,
+    totalPnlPct:   totalPnl,
+    avgPnlPct:     trades.length ? parseFloat((totalPnl / trades.length).toFixed(2)) : 0,
+    maxWinPct:     trades.length ? parseFloat(Math.max(...trades.map(t => t.pnlPct)).toFixed(2)) : 0,
+    maxLossPct:    trades.length ? parseFloat(Math.min(...trades.map(t => t.pnlPct)).toFixed(2)) : 0,
+    avgHoldingDays: trades.length
+      ? parseFloat((trades.reduce((s, t) => s + t.holdingDays, 0) / trades.length).toFixed(1)) : 0,
+    stopLossCount:   trades.filter(t => t.exitReason === "Stop Loss").length,
+    takeProfitCount: trades.filter(t => t.exitReason === "Take Profit").length,
+    timeExitCount:   trades.filter(t => t.exitReason === "Time Exit").length,
+    trades: trades.slice(-60),
+  });
+});
+
 // GET /api/autotrade/quote?symbol=RELIANCE — latest close price for position sizing
 router.get("/autotrade/quote", async (req, res) => {
   const parsed = z.string().min(1).safeParse(req.query.symbol);
