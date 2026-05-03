@@ -714,7 +714,7 @@ export default function StockDetail() {
   const [showBands, setShowBands] = useState(false);
   const [showEma20, setShowEma20] = useState(true);
   const [showEma50, setShowEma50] = useState(true);
-  const [showEma200, setShowEma200] = useState(false);
+  const [showEma200, setShowEma200] = useState(true);
   const [showSR, setShowSR] = useState(true);
   const [orderOpen, setOrderOpen] = useState(false);
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
@@ -1336,7 +1336,7 @@ export default function StockDetail() {
                     <div className="text-right">
                       <div className="font-mono text-sm text-purple-400">₹{vwap.current.toFixed(2)}</div>
                       <div className={`text-[10px] font-mono ${vwap.aboveVwap ? "text-emerald-400" : "text-rose-400"}`}>
-                        {vwap.aboveVwap ? "▲" : "▼"} {Math.abs(vwap.distancePct).toFixed(2)}% {vwap.aboveVwap ? "above" : "below"}
+                        VWAP dev {vwap.aboveVwap ? "▲" : "▼"} {Math.abs(vwap.distancePct).toFixed(2)}% {vwap.aboveVwap ? "above" : "below"}
                       </div>
                     </div>
                   </div>
