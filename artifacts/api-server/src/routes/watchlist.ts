@@ -6,12 +6,11 @@ import { getOrFetchStock } from "../lib/dataRefresher.js";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 import { checkWatchlistPullbacks, getAlertHistory } from "../lib/watchlistAlertEngine.js";
 import { runVWAPScan } from "./screener.js";
-import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
+import { fetchHistoricalBars, fetchFundamentals } from "../lib/yahooFetcher.js";
 
 const router = Router();
 
-// GET /api/watchlist
-router.get("/watchlist", async (req, res) => {
+router.get("/watchlist", async (_req, res) => {
   const items = await db.select().from(watchlistTable);
   const enriched = await Promise.all(
     items.map(async item => {
@@ -28,6 +27,10 @@ router.get("/watchlist", async (req, res) => {
         currentPrice: stock?.currentPrice ?? item.addedPrice,
         change: stock?.change ?? 0,
         changePct: stock?.changePct ?? 0,
+        targetMeanPrice: stock?.targetMeanPrice ?? null,
+        marketCap: stock?.marketCap ?? null,
+        pe: stock?.pe ?? null,
+        dividendYield: stock?.dividendYield ?? null,
         indicators: {
           rsi14: stock?.rsi14 ?? null,
           macdLine: stock?.macdLine ?? null,
@@ -53,31 +56,27 @@ router.get("/watchlist", async (req, res) => {
   res.json({ items: enriched, total: enriched.length });
 });
 
-// GET /api/watchlist/sparklines — batch 3M close data for all watchlist symbols
-router.get("/watchlist/sparklines", async (req, res) => {
+router.get("/watchlist/sparklines", async (_req, res) => {
   const items = await db.select().from(watchlistTable);
   const results: Record<string, { date: string; close: number }[]> = {};
 
-  await Promise.all(
-    items.map(async item => {
-      try {
-        const stockInfo = STOCK_UNIVERSE.find(s => s.symbol === item.symbol);
-        if (!stockInfo) return;
-        const bars = await fetchHistoricalBars(stockInfo.yahooSymbol, "3mo");
-        results[item.symbol] = bars.map(b => ({
-          date: typeof b.date === "string" ? b.date : (b.date as Date).toISOString(),
-          close: b.close,
-        }));
-      } catch {
-        results[item.symbol] = [];
-      }
-    })
-  );
+  await Promise.all(items.map(async item => {
+    try {
+      const stockInfo = STOCK_UNIVERSE.find(s => s.symbol === item.symbol);
+      if (!stockInfo) return;
+      const bars = await fetchHistoricalBars(stockInfo.yahooSymbol, "3mo");
+      results[item.symbol] = bars.map(b => ({
+        date: typeof b.date === "string" ? b.date : (b.date as Date).toISOString(),
+        close: b.close,
+      }));
+    } catch {
+      results[item.symbol] = [];
+    }
+  }));
 
   res.json(results);
 });
 
-// POST /api/watchlist
 router.post("/watchlist", async (req, res) => {
   const body = AddToWatchlistBody.parse(req.body);
   const stockInfo = STOCK_UNIVERSE.find(s =>
@@ -108,6 +107,10 @@ router.post("/watchlist", async (req, res) => {
     currentPrice: stock?.currentPrice ?? addedPrice,
     change: stock?.change ?? 0,
     changePct: stock?.changePct ?? 0,
+    targetMeanPrice: stock?.targetMeanPrice ?? null,
+    marketCap: stock?.marketCap ?? null,
+    pe: stock?.pe ?? null,
+    dividendYield: stock?.dividendYield ?? null,
     indicators: {
       rsi14: stock?.rsi14 ?? null,
       macdLine: stock?.macdLine ?? null,
@@ -129,9 +132,8 @@ router.post("/watchlist", async (req, res) => {
   });
 });
 
-// POST /api/watchlist/import — bulk import from broker CSV
 router.post("/watchlist/import", async (req, res) => {
-  const { csv, broker } = req.body as { csv: string; broker: string };
+  const { csv } = req.body as { csv: string };
   if (!csv) {
     res.status(400).json({ error: "No CSV data provided" });
     return;
@@ -143,13 +145,8 @@ router.post("/watchlist/import", async (req, res) => {
     return;
   }
 
-  // Detect header row and extract symbol column
   const header = lines[0].split(",").map((h: string) => h.trim().replace(/^"|"$/g, "").toLowerCase());
-
-  // Common column name variants across brokers
-  const symbolColIdx = header.findIndex((h: string) =>
-    ["symbol", "tradingsymbol", "isin", "scrip", "stock", "instrument", "name"].includes(h)
-  );
+  const symbolColIdx = header.findIndex((h: string) => ["symbol", "tradingsymbol", "isin", "scrip", "stock", "instrument", "name"].includes(h));
 
   const imported: string[] = [];
   const skipped: string[] = [];
@@ -159,8 +156,6 @@ router.post("/watchlist/import", async (req, res) => {
     const cols = lines[i].split(",").map((c: string) => c.trim().replace(/^"|"$/g, ""));
     const rawSymbol = symbolColIdx >= 0 ? cols[symbolColIdx] : cols[0];
     if (!rawSymbol) continue;
-
-    // Normalize — strip exchange suffixes (.NS, .BO), uppercase
     const symbol = rawSymbol.replace(/\.(NS|BO|NSE|BSE)$/i, "").toUpperCase();
 
     const stockInfo = STOCK_UNIVERSE.find(s =>
@@ -174,10 +169,7 @@ router.post("/watchlist/import", async (req, res) => {
       continue;
     }
 
-    // Check for duplicates
-    const existing = await db.select().from(watchlistTable)
-      .where(eq(watchlistTable.symbol, stockInfo.symbol));
-
+    const existing = await db.select().from(watchlistTable).where(eq(watchlistTable.symbol, stockInfo.symbol));
     if (existing.length > 0) {
       skipped.push(stockInfo.symbol);
       continue;
@@ -204,32 +196,54 @@ router.post("/watchlist/import", async (req, res) => {
   });
 });
 
-// DELETE /api/watchlist/:id
 router.delete("/watchlist/:id", async (req, res) => {
   const { id } = RemoveFromWatchlistParams.parse({ id: req.params.id });
   await db.delete(watchlistTable).where(eq(watchlistTable.id, id));
   res.status(204).send();
 });
 
-// GET /api/watchlist/alerts/history — return in-memory alert history
 router.get("/watchlist/alerts/history", (_req, res) => {
   res.json({ alerts: getAlertHistory() });
 });
 
-// GET /api/watchlist/alerts/check — manually trigger a watchlist pullback check
 router.get("/watchlist/alerts/check", async (_req, res) => {
   try {
-    const scan      = await runVWAPScan();
+    const scan = await runVWAPScan();
     const triggered = await checkWatchlistPullbacks(scan);
     res.json({
-      triggered:    triggered.length,
-      alerts:       triggered,
+      triggered: triggered.length,
+      alerts: triggered,
       scannedCount: scan.length,
-      timestamp:    new Date().toISOString(),
+      timestamp: new Date().toISOString(),
     });
   } catch {
     res.status(500).json({ error: "Check failed" });
   }
+});
+
+router.get("/watchlist/fair-value/:symbol", async (req, res) => {
+  const symbol = (req.params.symbol ?? "").toUpperCase().trim();
+  if (!symbol) {
+    res.status(400).json({ error: "Symbol required" });
+    return;
+  }
+  const universeEntry = STOCK_UNIVERSE.find(s => s.symbol === symbol);
+  const yahooSym = universeEntry?.yahooSymbol ?? `${symbol}.NS`;
+  const fund = await fetchFundamentals(yahooSym);
+  if (!fund?.currentPrice) {
+    res.status(422).json({ error: `Fundamental data unavailable for ${symbol}` });
+    return;
+  }
+  const fairValue = fund.targetMeanPrice ?? null;
+  res.json({
+    symbol,
+    fairValue,
+    currentPrice: fund.currentPrice,
+    upsidePct: fairValue ? parseFloat((((fairValue - fund.currentPrice) / fund.currentPrice) * 100).toFixed(1)) : null,
+    pe: fund.trailingPE ?? null,
+    dividendYield: null,
+    marketCap: null,
+  });
 });
 
 export default router;
