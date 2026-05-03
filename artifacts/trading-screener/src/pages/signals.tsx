@@ -14,6 +14,7 @@ import type { ListSignalsType } from "@workspace/api-client-react/src/generated/
 import { MarketRegimeBanner, useRegime } from "@/components/market-regime-banner";
 import { BreakoutScanner } from "@/components/breakout-scanner";
 import { RsiDivergenceScanner } from "@/components/rsi-divergence-scanner";
+import { VolumeClimaxScanner } from "@/components/volume-climax-scanner";
 
 export default function Signals() {
   const [type, setType] = useState<ListSignalsType>("ALL");
@@ -81,6 +82,9 @@ export default function Signals() {
 
       {/* RSI Divergence Scanner */}
       <RsiDivergenceScanner />
+
+      {/* Volume Climax Scanner */}
+      <VolumeClimaxScanner />
 
       {/* Market Regime Banner */}
       <MarketRegimeBanner

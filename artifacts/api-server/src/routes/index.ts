@@ -20,6 +20,7 @@ import optionsRouter from "./options.js";
 import breakoutsRouter from "./breakouts.js";
 import volumeProfileRouter from "./volumeProfile.js";
 import rsiDivergenceRouter from "./rsiDivergence.js";
+import volumeClimaxRouter from "./volumeClimax.js";
 
 const router: IRouter = Router();
 
@@ -44,5 +45,6 @@ router.use(optionsRouter);
 router.use(breakoutsRouter);
 router.use(volumeProfileRouter);
 router.use(rsiDivergenceRouter);
+router.use(volumeClimaxRouter);
 
 export default router;
