@@ -1,11 +1,12 @@
 import { Router } from "express";
-import { db, watchlistTable, stocksTable } from "@workspace/db";
+import { db, watchlistTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { AddToWatchlistBody, RemoveFromWatchlistParams } from "@workspace/api-zod";
 import { getOrFetchStock } from "../lib/dataRefresher.js";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 import { checkWatchlistPullbacks, getAlertHistory } from "../lib/watchlistAlertEngine.js";
 import { runVWAPScan } from "./screener.js";
+import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
 
 const router = Router();
 
@@ -15,11 +16,13 @@ router.get("/watchlist", async (req, res) => {
   const enriched = await Promise.all(
     items.map(async item => {
       const stock = await getOrFetchStock(item.symbol);
+      const stockInfo = STOCK_UNIVERSE.find(s => s.symbol === item.symbol);
       return {
         id: item.id,
         symbol: item.symbol,
         name: item.name,
         exchange: item.exchange,
+        sector: stockInfo?.sector ?? "Other",
         addedAt: item.addedAt.toISOString(),
         addedPrice: item.addedPrice,
         currentPrice: stock?.currentPrice ?? item.addedPrice,
@@ -48,6 +51,30 @@ router.get("/watchlist", async (req, res) => {
   );
 
   res.json({ items: enriched, total: enriched.length });
+});
+
+// GET /api/watchlist/sparklines — batch 3M close data for all watchlist symbols
+router.get("/watchlist/sparklines", async (req, res) => {
+  const items = await db.select().from(watchlistTable);
+  const results: Record<string, { date: string; close: number }[]> = {};
+
+  await Promise.all(
+    items.map(async item => {
+      try {
+        const stockInfo = STOCK_UNIVERSE.find(s => s.symbol === item.symbol);
+        if (!stockInfo) return;
+        const bars = await fetchHistoricalBars(stockInfo.yahooSymbol, "3mo");
+        results[item.symbol] = bars.map(b => ({
+          date: typeof b.date === "string" ? b.date : (b.date as Date).toISOString(),
+          close: b.close,
+        }));
+      } catch {
+        results[item.symbol] = [];
+      }
+    })
+  );
+
+  res.json(results);
 });
 
 // POST /api/watchlist
@@ -102,6 +129,81 @@ router.post("/watchlist", async (req, res) => {
   });
 });
 
+// POST /api/watchlist/import — bulk import from broker CSV
+router.post("/watchlist/import", async (req, res) => {
+  const { csv, broker } = req.body as { csv: string; broker: string };
+  if (!csv) {
+    res.status(400).json({ error: "No CSV data provided" });
+    return;
+  }
+
+  const lines = csv.split("\n").map((l: string) => l.trim()).filter(Boolean);
+  if (lines.length < 2) {
+    res.status(400).json({ error: "CSV appears empty" });
+    return;
+  }
+
+  // Detect header row and extract symbol column
+  const header = lines[0].split(",").map((h: string) => h.trim().replace(/^"|"$/g, "").toLowerCase());
+
+  // Common column name variants across brokers
+  const symbolColIdx = header.findIndex((h: string) =>
+    ["symbol", "tradingsymbol", "isin", "scrip", "stock", "instrument", "name"].includes(h)
+  );
+
+  const imported: string[] = [];
+  const skipped: string[] = [];
+  const notFound: string[] = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const cols = lines[i].split(",").map((c: string) => c.trim().replace(/^"|"$/g, ""));
+    const rawSymbol = symbolColIdx >= 0 ? cols[symbolColIdx] : cols[0];
+    if (!rawSymbol) continue;
+
+    // Normalize — strip exchange suffixes (.NS, .BO), uppercase
+    const symbol = rawSymbol.replace(/\.(NS|BO|NSE|BSE)$/i, "").toUpperCase();
+
+    const stockInfo = STOCK_UNIVERSE.find(s =>
+      s.symbol === symbol ||
+      s.symbol.toLowerCase() === symbol.toLowerCase() ||
+      s.yahooSymbol.replace(".NS", "").replace(".BO", "").toUpperCase() === symbol
+    );
+
+    if (!stockInfo) {
+      notFound.push(symbol);
+      continue;
+    }
+
+    // Check for duplicates
+    const existing = await db.select().from(watchlistTable)
+      .where(eq(watchlistTable.symbol, stockInfo.symbol));
+
+    if (existing.length > 0) {
+      skipped.push(stockInfo.symbol);
+      continue;
+    }
+
+    const stock = await getOrFetchStock(stockInfo.symbol);
+    await db.insert(watchlistTable).values({
+      symbol: stockInfo.symbol,
+      name: stockInfo.name,
+      exchange: stockInfo.exchange,
+      addedPrice: stock?.currentPrice ?? 0,
+    });
+
+    imported.push(stockInfo.symbol);
+  }
+
+  res.json({
+    imported: imported.length,
+    skipped: skipped.length,
+    notFound: notFound.length,
+    importedSymbols: imported,
+    skippedSymbols: skipped,
+    notFoundSymbols: notFound,
+  });
+});
+
 // DELETE /api/watchlist/:id
 router.delete("/watchlist/:id", async (req, res) => {
   const { id } = RemoveFromWatchlistParams.parse({ id: req.params.id });
@@ -125,7 +227,7 @@ router.get("/watchlist/alerts/check", async (_req, res) => {
       scannedCount: scan.length,
       timestamp:    new Date().toISOString(),
     });
-  } catch (err) {
+  } catch {
     res.status(500).json({ error: "Check failed" });
   }
 });

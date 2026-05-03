@@ -1,29 +1,132 @@
-import React, { useState } from "react";
+import React, { useState, useRef, useCallback } from "react";
 import { useGetWatchlist, useRemoveFromWatchlist } from "@workspace/api-client-react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { getGetWatchlistQueryKey } from "@workspace/api-client-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Link } from "wouter";
-import { PriceChange } from "@/components/price-change";
-import { RsiBadge } from "@/components/rsi-badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Trash2, RefreshCw, Bell, BellOff, BellRing, ShieldCheck,
-  TrendingUp, Zap, Rocket, Clock, CheckCircle2, Loader2,
+  TrendingUp, TrendingDown, Zap, Rocket, Clock, CheckCircle2,
+  Loader2, Upload, X, ChevronRight, ExternalLink, Info, BarChart2,
+  FileText, AlertCircle, Plus,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useNotificationPermission } from "@/hooks/use-notification-permission";
 import { useWatchlistAlerts } from "@/hooks/use-watchlist-alerts";
 import { MarketRegimeBanner } from "@/components/market-regime-banner";
+import {
+  AreaChart, Area, ResponsiveContainer, YAxis, Tooltip,
+} from "recharts";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+// ─── Sector colour palette ────────────────────────────────────────────────────
+
+const SECTOR_COLORS: Record<string, string> = {
+  IT:          "from-blue-500 to-indigo-600",
+  Banking:     "from-emerald-500 to-teal-600",
+  NBFC:        "from-cyan-500 to-blue-600",
+  Energy:      "from-orange-500 to-red-600",
+  Auto:        "from-yellow-500 to-amber-600",
+  Pharma:      "from-purple-500 to-violet-600",
+  FMCG:        "from-pink-500 to-rose-600",
+  Metals:      "from-gray-400 to-slate-600",
+  Infra:       "from-lime-500 to-green-600",
+  Chemicals:   "from-teal-500 to-cyan-600",
+  Telecom:     "from-violet-500 to-purple-600",
+  Retail:      "from-fuchsia-500 to-pink-600",
+  Power:       "from-amber-400 to-yellow-600",
+  Other:       "from-slate-500 to-gray-600",
+};
+
+function sectorGradient(sector?: string) {
+  return SECTOR_COLORS[sector ?? "Other"] ?? SECTOR_COLORS.Other;
+}
+
+// ─── Symbol initial avatar ────────────────────────────────────────────────────
+
+function SymbolAvatar({ symbol, sector }: { symbol: string; sector?: string }) {
+  return (
+    <div className={`w-10 h-10 rounded-full bg-gradient-to-br ${sectorGradient(sector)} flex items-center justify-center shrink-0 text-white font-bold text-sm shadow`}>
+      {symbol.slice(0, 2)}
+    </div>
+  );
+}
+
+// ─── Mini sparkline chart ─────────────────────────────────────────────────────
+
+let _sparkId = 0;
+function MiniSparkline({ data, positive, id }: { data: { close: number }[]; positive: boolean; id?: string }) {
+  const uid = React.useRef(`sg-${++_sparkId}`).current;
+  const gradId = id ? `sg-${id}-${positive}` : uid;
+
+  if (!data || data.length < 2) {
+    return <div className="w-28 h-10 flex items-center justify-center text-[10px] text-muted-foreground">No data</div>;
+  }
+  const min = Math.min(...data.map(d => d.close));
+  const max = Math.max(...data.map(d => d.close));
+  const color = positive ? "#22c55e" : "#ef4444";
+
+  return (
+    <div className="w-28 h-10">
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={data} margin={{ top: 2, right: 0, left: 0, bottom: 2 }}>
+          <defs>
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor={color} stopOpacity={0.3} />
+              <stop offset="95%" stopColor={color} stopOpacity={0} />
+            </linearGradient>
+          </defs>
+          <YAxis domain={[min * 0.998, max * 1.002]} hide />
+          <Tooltip contentStyle={{ display: "none" }} cursor={false} />
+          <Area
+            type="monotone"
+            dataKey="close"
+            stroke={color}
+            strokeWidth={1.5}
+            fill={`url(#${gradId})`}
+            dot={false}
+            isAnimationActive={false}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+// ─── P&L badge ────────────────────────────────────────────────────────────────
+
+function PnlBadge({ pct }: { pct: number }) {
+  const pos = pct >= 0;
+  return (
+    <span className={`text-xs font-semibold ${pos ? "text-emerald-400" : "text-rose-400"}`}>
+      {pos ? "+" : ""}{pct.toFixed(1)}%
+    </span>
+  );
+}
+
+// ─── Signal pill ──────────────────────────────────────────────────────────────
+
+function SignalPill({ type, rsi }: { type: string | null; rsi: number | null }) {
+  if (type === "BULLISH") {
+    return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">BULL</span>;
+  }
+  if (type === "BEARISH") {
+    return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-400 border border-rose-500/30">BEAR</span>;
+  }
+  if (rsi !== null) {
+    if (rsi < 35) return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30">OS</span>;
+    if (rsi > 65) return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-400 border border-violet-500/30">OB</span>;
+  }
+  return <span className="text-[10px] text-muted-foreground">—</span>;
+}
 
 // ─── Set-Alert dialog ─────────────────────────────────────────────────────────
 
@@ -51,23 +154,16 @@ function AlertButton({ symbol, currentPrice }: { symbol: string; currentPrice: n
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const handleOpen = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setPrice(currentPrice.toFixed(2));
-    setCondition("ABOVE");
-    setOpen(true);
-  };
-
   return (
     <>
       <Button
         variant="ghost"
         size="icon"
         className="h-7 w-7 text-muted-foreground hover:text-amber-400"
-        onClick={handleOpen}
+        onClick={e => { e.stopPropagation(); setPrice(currentPrice.toFixed(2)); setCondition("ABOVE"); setOpen(true); }}
         title="Set price alert"
       >
-        <Bell className="h-4 w-4" />
+        <Bell className="h-3.5 w-3.5" />
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-sm" onClick={e => e.stopPropagation()}>
@@ -118,7 +214,7 @@ function AlertButton({ symbol, currentPrice }: { symbol: string; currentPrice: n
             <Button
               onClick={() => {
                 const p = parseFloat(price);
-                if (!p || p <= 0) return toast.error("Enter a valid price");
+                if (!p || p <= 0) { toast.error("Enter a valid price"); return; }
                 mutation.mutate({ symbol, targetPrice: p, condition });
               }}
               disabled={mutation.isPending || !price || parseFloat(price) <= 0}
@@ -134,25 +230,424 @@ function AlertButton({ symbol, currentPrice }: { symbol: string; currentPrice: n
   );
 }
 
-// ─── Alert type helpers ───────────────────────────────────────────────────────
+// ─── Broker Import Dialog ─────────────────────────────────────────────────────
 
-function AlertTypePill({ type }: { type: string }) {
-  if (type === "PULLBACK")   return <Badge className="text-[10px] px-1.5 bg-amber-500/20 text-amber-300 border-amber-500/40 border">📈 Pullback</Badge>;
-  if (type === "VWAP_CROSS") return <Badge className="text-[10px] px-1.5 bg-blue-500/20 text-blue-300 border-blue-500/40 border">⚡ VWAP Cross</Badge>;
-  if (type === "BREAKOUT")   return <Badge className="text-[10px] px-1.5 bg-emerald-500/20 text-emerald-300 border-emerald-500/40 border">🚀 Breakout</Badge>;
-  return null;
-}
+function BrokerImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [broker, setBroker] = useState("zerodha");
+  const [csvText, setCsvText] = useState("");
+  const [result, setResult] = useState<null | { imported: number; skipped: number; notFound: number; importedSymbols: string[]; notFoundSymbols: string[] }>(null);
+  const [importing, setImporting] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
-function RegimePill({ regime }: { regime: string }) {
-  const cls =
-    regime === "BULL"     ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
-    : regime === "BEAR"   ? "bg-rose-500/15 text-rose-400 border-rose-500/30"
-    : regime === "CAUTION"? "bg-amber-500/15 text-amber-400 border-amber-500/30"
-    :                       "bg-blue-500/15 text-blue-400 border-blue-500/30";
+  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => setCsvText(ev.target?.result as string ?? "");
+    reader.readAsText(file);
+  };
+
+  const handleImport = async () => {
+    if (!csvText.trim()) { toast.error("Paste or upload a CSV first"); return; }
+    setImporting(true);
+    try {
+      const r = await fetch(`${BASE}/api/watchlist/import`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ csv: csvText, broker }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? "Import failed");
+      setResult(d);
+      queryClient.invalidateQueries({ queryKey: getGetWatchlistQueryKey() });
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Import failed");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleClose = () => {
+    setCsvText("");
+    setResult(null);
+    setBroker("zerodha");
+    onClose();
+  };
+
+  const BROKER_INSTRUCTIONS: Record<string, { title: string; steps: string[] }> = {
+    zerodha: {
+      title: "Zerodha Console",
+      steps: [
+        "Go to console.zerodha.com → Portfolio → Holdings",
+        "Click 'Download' icon (top right) → Export as CSV",
+        "Upload the downloaded file below",
+      ],
+    },
+    groww: {
+      title: "Groww",
+      steps: [
+        "Go to groww.in → Stocks → Portfolio",
+        "Click 'Download' → Holdings CSV",
+        "Upload the downloaded file below",
+      ],
+    },
+    angel: {
+      title: "Angel One",
+      steps: [
+        "Open Angel One app → Portfolio → More",
+        "Tap 'Export Holdings' → Download CSV",
+        "Upload the downloaded file below",
+      ],
+    },
+    upstox: {
+      title: "Upstox",
+      steps: [
+        "Go to upstox.com → Portfolio",
+        "Click 'Download' at the top → Holdings CSV",
+        "Upload the downloaded file below",
+      ],
+    },
+    manual: {
+      title: "Manual CSV",
+      steps: [
+        "Create a CSV with columns: Symbol, Quantity, Avg Price",
+        "e.g.  TCS, 10, 3200",
+        "Paste the CSV text or upload the file",
+      ],
+    },
+  };
+
+  const instr = BROKER_INSTRUCTIONS[broker];
+
   return (
-    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${cls}`}>{regime}</span>
+    <Dialog open={open} onOpenChange={handleClose}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Upload className="h-4 w-4 text-primary" />
+            Import Portfolio from Broker
+          </DialogTitle>
+          <DialogDescription>
+            Import your holdings CSV to add stocks to your watchlist.
+          </DialogDescription>
+        </DialogHeader>
+
+        {result ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="text-center p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
+                <div className="text-2xl font-bold text-emerald-400">{result.imported}</div>
+                <div className="text-xs text-muted-foreground mt-1">Added</div>
+              </div>
+              <div className="text-center p-3 rounded-lg bg-muted border border-border">
+                <div className="text-2xl font-bold text-foreground">{result.skipped}</div>
+                <div className="text-xs text-muted-foreground mt-1">Already watched</div>
+              </div>
+              <div className="text-center p-3 rounded-lg bg-amber-500/10 border border-amber-500/20">
+                <div className="text-2xl font-bold text-amber-400">{result.notFound}</div>
+                <div className="text-xs text-muted-foreground mt-1">Not found</div>
+              </div>
+            </div>
+            {result.importedSymbols.length > 0 && (
+              <div className="text-sm">
+                <p className="text-muted-foreground mb-1">Added to watchlist:</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {result.importedSymbols.map(s => (
+                    <Badge key={s} className="bg-emerald-500/20 text-emerald-300 border-emerald-500/30 border">{s}</Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+            {result.notFoundSymbols.length > 0 && (
+              <div className="text-sm">
+                <p className="text-muted-foreground mb-1">Not in universe (skipped):</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {result.notFoundSymbols.map(s => (
+                    <Badge key={s} variant="outline" className="text-amber-400 border-amber-500/30">{s}</Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+            <DialogFooter>
+              <Button onClick={handleClose}>Done</Button>
+            </DialogFooter>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Broker selector */}
+            <div className="space-y-1.5">
+              <Label>Broker</Label>
+              <Select value={broker} onValueChange={setBroker}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="zerodha">Zerodha / Kite</SelectItem>
+                  <SelectItem value="groww">Groww</SelectItem>
+                  <SelectItem value="angel">Angel One</SelectItem>
+                  <SelectItem value="upstox">Upstox</SelectItem>
+                  <SelectItem value="manual">Manual CSV</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Instructions */}
+            <div className="rounded-lg bg-muted/50 border border-border p-3 space-y-1.5">
+              <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                <Info className="h-3.5 w-3.5 text-primary" />
+                How to export from {instr.title}
+              </p>
+              <ol className="space-y-1">
+                {instr.steps.map((s, i) => (
+                  <li key={i} className="text-xs text-muted-foreground flex gap-2">
+                    <span className="text-primary font-bold shrink-0">{i + 1}.</span>
+                    {s}
+                  </li>
+                ))}
+              </ol>
+            </div>
+
+            {/* File upload */}
+            <div className="space-y-1.5">
+              <Label>Upload CSV file</Label>
+              <div
+                className="border border-dashed border-border rounded-lg p-4 text-center cursor-pointer hover:border-primary/50 hover:bg-muted/30 transition-colors"
+                onClick={() => fileRef.current?.click()}
+              >
+                <Upload className="h-6 w-6 mx-auto mb-2 text-muted-foreground" />
+                <p className="text-sm text-muted-foreground">Click to upload CSV file</p>
+                <input ref={fileRef} type="file" accept=".csv,.txt" className="hidden" onChange={handleFile} />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div className="flex-1 h-px bg-border" />
+              <span className="text-xs text-muted-foreground">or paste CSV text</span>
+              <div className="flex-1 h-px bg-border" />
+            </div>
+
+            {/* Text area */}
+            <div className="space-y-1.5">
+              <textarea
+                className="w-full h-24 text-xs font-mono rounded-md border border-input bg-background px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-ring placeholder:text-muted-foreground"
+                placeholder={`Paste your CSV here...\ne.g.\nSymbol,Quantity,Avg Cost\nTCS,10,3200\nINFY,25,1450`}
+                value={csvText}
+                onChange={e => setCsvText(e.target.value)}
+              />
+            </div>
+
+            <DialogFooter>
+              <Button variant="outline" onClick={handleClose}>Cancel</Button>
+              <Button onClick={handleImport} disabled={importing || !csvText.trim()} className="gap-2">
+                {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                Import Holdings
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
+
+// ─── Stock detail side panel ──────────────────────────────────────────────────
+
+function DetailPanel({
+  item,
+  sparkline,
+  alerts,
+  onClose,
+  onRemove,
+}: {
+  item: any;
+  sparkline: { date: string; close: number }[];
+  alerts: any[];
+  onClose: () => void;
+  onRemove: () => void;
+}) {
+  const plValue = item.currentPrice - item.addedPrice;
+  const plPct   = (plValue / item.addedPrice) * 100;
+  const positive = plPct >= 0;
+  const changePos = item.changePct >= 0;
+  const ind = item.indicators ?? {};
+
+  const recentAlerts = alerts.filter(
+    a => a.symbol === item.symbol &&
+    Date.now() - new Date(a.timestamp).getTime() < 24 * 60 * 60 * 1000
+  );
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Header */}
+      <div className="flex items-center gap-3 p-4 border-b border-border">
+        <SymbolAvatar symbol={item.symbol} sector={item.sector} />
+        <div className="flex-1 min-w-0">
+          <div className="font-bold text-base">{item.symbol}</div>
+          <div className="text-xs text-muted-foreground truncate">{item.name}</div>
+        </div>
+        <button onClick={onClose} className="text-muted-foreground hover:text-foreground p-1">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Price strip */}
+      <div className="px-4 py-3 bg-muted/30 border-b border-border">
+        <div className="flex items-end justify-between">
+          <div>
+            <span className="text-2xl font-bold font-mono">₹{item.currentPrice.toFixed(2)}</span>
+            <span className={`ml-2 text-sm font-semibold ${changePos ? "text-emerald-400" : "text-rose-400"}`}>
+              {changePos ? "+" : ""}{item.changePct.toFixed(2)}%
+            </span>
+          </div>
+          <div className="text-right">
+            <div className="text-xs text-muted-foreground">Since added</div>
+            <div className={`text-sm font-bold ${positive ? "text-emerald-400" : "text-rose-400"}`}>
+              {positive ? "+" : ""}₹{plValue.toFixed(2)} ({positive ? "+" : ""}{plPct.toFixed(2)}%)
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3M Sparkline */}
+      {sparkline.length >= 2 && (
+        <div className="px-4 pt-3 pb-1">
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-xs text-muted-foreground font-medium">3M Price</span>
+            <span className="text-xs text-muted-foreground">{sparkline[0]?.date?.slice(0, 10)} → today</span>
+          </div>
+          <div className="h-20 w-full">
+            <MiniSparkline data={sparkline} positive={positive} />
+          </div>
+        </div>
+      )}
+
+      {/* Tabs */}
+      <Tabs defaultValue="overview" className="flex-1 flex flex-col min-h-0">
+        <TabsList className="mx-4 mt-2 mb-0 justify-start bg-transparent border-b border-border rounded-none h-auto p-0 gap-4">
+          <TabsTrigger value="overview" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent pb-2 text-xs">
+            Overview
+          </TabsTrigger>
+          <TabsTrigger value="alerts" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent pb-2 text-xs">
+            Alerts {recentAlerts.length > 0 && <span className="ml-1 px-1 py-0 rounded-full text-[9px] bg-amber-500 text-black font-bold">{recentAlerts.length}</span>}
+          </TabsTrigger>
+          <TabsTrigger value="technicals" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent pb-2 text-xs">
+            Technicals
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="flex-1 overflow-y-auto p-4 space-y-3 mt-0">
+          <div className="grid grid-cols-2 gap-2">
+            {[
+              { label: "Added Price", value: `₹${item.addedPrice.toFixed(2)}` },
+              { label: "Exchange", value: item.exchange ?? "NSE" },
+              { label: "Sector", value: item.sector ?? "—" },
+              { label: "Signal", value: item.signalType ?? "Neutral" },
+            ].map(({ label, value }) => (
+              <div key={label} className="rounded-md bg-muted/40 border border-border p-2.5">
+                <div className="text-[10px] text-muted-foreground mb-0.5">{label}</div>
+                <div className="text-sm font-semibold">{value}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Indicators quick view */}
+          {ind.rsi14 !== null && (
+            <div className="space-y-2">
+              <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Indicators</p>
+              <div className="grid grid-cols-3 gap-2">
+                {ind.rsi14 !== null && (
+                  <div className="rounded-md bg-muted/40 border border-border p-2 text-center">
+                    <div className="text-[9px] text-muted-foreground">RSI 14</div>
+                    <div className={`text-sm font-bold ${ind.rsi14 < 35 ? "text-amber-400" : ind.rsi14 > 65 ? "text-violet-400" : "text-foreground"}`}>
+                      {ind.rsi14.toFixed(1)}
+                    </div>
+                  </div>
+                )}
+                {ind.macdLine !== null && (
+                  <div className="rounded-md bg-muted/40 border border-border p-2 text-center">
+                    <div className="text-[9px] text-muted-foreground">MACD</div>
+                    <div className={`text-sm font-bold ${(ind.macdLine ?? 0) > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                      {(ind.macdLine ?? 0).toFixed(2)}
+                    </div>
+                  </div>
+                )}
+                {ind.adx14 !== null && (
+                  <div className="rounded-md bg-muted/40 border border-border p-2 text-center">
+                    <div className="text-[9px] text-muted-foreground">ADX</div>
+                    <div className="text-sm font-bold">{(ind.adx14 ?? 0).toFixed(1)}</div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="flex gap-2 pt-1">
+            <Link href={`/stocks/${item.symbol}`} className="flex-1">
+              <Button variant="outline" size="sm" className="w-full gap-2 text-xs">
+                <ExternalLink className="h-3.5 w-3.5" />
+                Full Analysis
+              </Button>
+            </Link>
+            <AlertButton symbol={item.symbol} currentPrice={item.currentPrice} />
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 text-muted-foreground hover:text-destructive"
+              onClick={onRemove}
+              title="Remove from watchlist"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="alerts" className="flex-1 overflow-y-auto p-4 mt-0">
+          {recentAlerts.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-32 text-center text-muted-foreground">
+              <Bell className="h-8 w-8 mb-2 opacity-25" />
+              <p className="text-xs">No alerts in the last 24h</p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {recentAlerts.map((a, i) => (
+                <div key={i} className="rounded-md bg-muted/40 border border-border p-3 text-xs">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="font-semibold">{a.alertType}</span>
+                    <span className="text-muted-foreground">{new Date(a.timestamp).toLocaleTimeString()}</span>
+                  </div>
+                  <p className="text-muted-foreground">{a.body}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="technicals" className="flex-1 overflow-y-auto p-4 mt-0">
+          <div className="grid grid-cols-2 gap-2">
+            {[
+              { label: "EMA 20", value: ind.ema20 },
+              { label: "EMA 50", value: ind.ema50 },
+              { label: "EMA 200", value: ind.ema200 },
+              { label: "BB Upper", value: ind.bbUpper },
+              { label: "BB Middle", value: ind.bbMiddle },
+              { label: "BB Lower", value: ind.bbLower },
+              { label: "ATR 14", value: ind.atr14 },
+              { label: "Vol Ratio", value: ind.volumeRatio },
+              { label: "Stoch K", value: ind.stochK },
+              { label: "Stoch D", value: ind.stochD },
+            ].filter(({ value }) => value !== null && value !== undefined).map(({ label, value }) => (
+              <div key={label} className="rounded-md bg-muted/40 border border-border p-2">
+                <div className="text-[9px] text-muted-foreground mb-0.5">{label}</div>
+                <div className="text-sm font-mono">{typeof value === "number" ? value.toFixed(2) : "—"}</div>
+              </div>
+            ))}
+          </div>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+// ─── Alert type helpers ───────────────────────────────────────────────────────
 
 function timeAgo(ts: string): string {
   const diff = Date.now() - new Date(ts).getTime();
@@ -160,6 +655,113 @@ function timeAgo(ts: string): string {
   if (m < 1) return "just now";
   if (m < 60) return `${m}m ago`;
   return `${Math.floor(m / 60)}h ${m % 60}m ago`;
+}
+
+// ─── Watchlist card row ───────────────────────────────────────────────────────
+
+function WatchlistRow({
+  item,
+  sparkline,
+  hasAlert,
+  isSelected,
+  onSelect,
+  onRemove,
+}: {
+  item: any;
+  sparkline: { date: string; close: number }[];
+  hasAlert: boolean;
+  isSelected: boolean;
+  onSelect: () => void;
+  onRemove: (e: React.MouseEvent) => void;
+}) {
+  const plPct = (item.currentPrice - item.addedPrice) / item.addedPrice * 100;
+  const changePos = item.changePct >= 0;
+  const plPos = plPct >= 0;
+
+  // Compute 7D change from sparkline (last 7 bars vs bar 7 from end)
+  const spark7 = sparkline.slice(-7);
+  const change7d = spark7.length >= 2
+    ? ((spark7[spark7.length - 1].close - spark7[0].close) / spark7[0].close) * 100
+    : null;
+  const change3m = sparkline.length >= 2
+    ? ((sparkline[sparkline.length - 1].close - sparkline[0].close) / sparkline[0].close) * 100
+    : null;
+
+  return (
+    <div
+      className={`flex items-center gap-3 px-4 py-3 cursor-pointer border-b border-border/50 hover:bg-muted/30 transition-colors ${
+        isSelected ? "bg-muted/50 border-l-2 border-l-primary" : ""
+      } ${hasAlert ? "bg-amber-500/5" : ""}`}
+      onClick={onSelect}
+    >
+      {/* Avatar */}
+      <SymbolAvatar symbol={item.symbol} sector={item.sector} />
+
+      {/* Symbol + name + badges */}
+      <div className="min-w-0 w-32 shrink-0">
+        <div className="flex items-center gap-1.5">
+          <span className="font-semibold text-sm">{item.symbol}</span>
+          {hasAlert && <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 animate-pulse">ALERT</span>}
+        </div>
+        <div className="text-[11px] text-muted-foreground truncate">{item.name}</div>
+        <div className="flex items-center gap-1.5 mt-0.5">
+          <SignalPill type={item.signalType} rsi={item.indicators?.rsi14} />
+        </div>
+      </div>
+
+      {/* 7D / 3M change */}
+      <div className="w-20 shrink-0 hidden sm:block">
+        <div className="flex flex-col gap-0.5">
+          {change7d !== null ? (
+            <div className="flex items-center gap-1">
+              <span className="text-[9px] text-muted-foreground w-5">7D</span>
+              <span className={`text-xs font-semibold ${change7d >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                {change7d >= 0 ? "+" : ""}{change7d.toFixed(1)}%
+              </span>
+            </div>
+          ) : null}
+          {change3m !== null ? (
+            <div className="flex items-center gap-1">
+              <span className="text-[9px] text-muted-foreground w-5">3M</span>
+              <span className={`text-xs font-semibold ${change3m >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                {change3m >= 0 ? "+" : ""}{change3m.toFixed(1)}%
+              </span>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Sparkline */}
+      <div className="shrink-0 hidden md:block">
+        <MiniSparkline data={sparkline} positive={plPos} id={item.symbol} />
+      </div>
+
+      {/* Price + P&L */}
+      <div className="flex-1 min-w-0 text-right hidden sm:block">
+        <div className="font-mono text-sm font-semibold">₹{item.currentPrice.toFixed(2)}</div>
+        <div className={`text-[11px] font-semibold ${changePos ? "text-emerald-400" : "text-rose-400"}`}>
+          {changePos ? "+" : ""}{item.changePct.toFixed(2)}% today
+        </div>
+        <div className={`text-[10px] ${plPos ? "text-emerald-400/80" : "text-rose-400/80"}`}>
+          P&L: {plPos ? "+" : ""}{plPct.toFixed(1)}%
+        </div>
+      </div>
+
+      {/* Actions */}
+      <div className="flex items-center gap-0.5 shrink-0" onClick={e => e.stopPropagation()}>
+        <AlertButton symbol={item.symbol} currentPrice={item.currentPrice} />
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 text-muted-foreground hover:text-destructive"
+          onClick={onRemove}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </Button>
+        <ChevronRight className={`h-4 w-4 text-muted-foreground transition-transform ${isSelected ? "rotate-90 text-primary" : ""}`} />
+      </div>
+    </div>
+  );
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
@@ -172,12 +774,13 @@ export default function Watchlist() {
 
   const [alertsEnabled, setAlertsEnabled] = useState(true);
   const [checking, setChecking]           = useState(false);
+  const [selectedId, setSelectedId]       = useState<number | null>(null);
+  const [importOpen, setImportOpen]       = useState(false);
+  const [search, setSearch]               = useState("");
 
-  const { alerts, unreadCount, clearUnread, clearAll } = useWatchlistAlerts({
-    enabled: alertsEnabled,
-  });
+  const { alerts, unreadCount, clearUnread, clearAll } = useWatchlistAlerts({ enabled: alertsEnabled });
 
-  // Fetch alert history from server on mount
+  // Fetch alert history from server
   const { data: historyData, refetch: refetchHistory } = useQuery<{ alerts: any[] }>({
     queryKey: ["watchlist-alert-history"],
     queryFn: async () => {
@@ -188,15 +791,37 @@ export default function Watchlist() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const handleRemove = (id: number, symbol: string) => {
+  // Fetch sparklines for all watchlist symbols
+  const { data: sparklines } = useQuery<Record<string, { date: string; close: number }[]>>({
+    queryKey: ["watchlist-sparklines"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/watchlist/sparklines`);
+      if (!r.ok) return {};
+      return r.json();
+    },
+    staleTime: 15 * 60 * 1000,
+    enabled: (data?.items?.length ?? 0) > 0,
+  });
+
+  const combinedAlerts = [
+    ...alerts,
+    ...(historyData?.alerts ?? []).filter(
+      h => !alerts.some(a => a.timestamp === h.timestamp && a.symbol === h.symbol)
+    ),
+  ].slice(0, 50);
+
+  const handleRemove = useCallback((id: number, symbol: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     removeFromWatchlist.mutate({ id }, {
       onSuccess: () => {
         toast.success(`${symbol} removed from watchlist`);
         queryClient.invalidateQueries({ queryKey: getGetWatchlistQueryKey() });
+        queryClient.invalidateQueries({ queryKey: ["watchlist-sparklines"] });
+        if (selectedId === id) setSelectedId(null);
       },
       onError: () => toast.error("Failed to remove item"),
     });
-  };
+  }, [removeFromWatchlist, queryClient, selectedId]);
 
   const handleCheckNow = async () => {
     setChecking(true);
@@ -216,270 +841,216 @@ export default function Watchlist() {
     }
   };
 
-  const combinedAlerts = [
-    ...alerts,
-    ...(historyData?.alerts ?? []).filter(
-      h => !alerts.some(a => a.timestamp === h.timestamp && a.symbol === h.symbol)
-    ),
-  ].slice(0, 50);
+  const filteredItems = (data?.items ?? []).filter(item =>
+    !search || item.symbol.toLowerCase().includes(search.toLowerCase()) ||
+    item.name?.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const selectedItem = selectedId !== null
+    ? (data?.items ?? []).find(i => i.id === selectedId)
+    : null;
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col h-full space-y-4">
       {/* ── Header ── */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Watchlist</h1>
-          <p className="text-muted-foreground">Monitor your tracked stocks with live pullback alerts</p>
+          <h1 className="text-2xl font-bold tracking-tight">Watchlist</h1>
+          <p className="text-sm text-muted-foreground">
+            Watching <span className="text-foreground font-semibold">{data?.total ?? 0}</span> stocks
+          </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Input
+            placeholder="Search symbol or name…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            className="h-8 w-44 text-sm"
+          />
           <Button
             variant="outline"
             size="sm"
+            className="h-8 gap-1.5"
+            onClick={() => setImportOpen(true)}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            Import
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1.5"
             onClick={handleCheckNow}
             disabled={checking}
           >
             {checking
-              ? <><RefreshCw className="mr-2 h-4 w-4 animate-spin" />Checking…</>
-              : <><Zap className="mr-2 h-4 w-4" />Check Now</>
+              ? <><RefreshCw className="h-3.5 w-3.5 animate-spin" />Checking…</>
+              : <><Zap className="h-3.5 w-3.5" />Check Now</>
             }
           </Button>
           <Button
-            variant="outline"
-            size="sm"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
             onClick={() => queryClient.invalidateQueries({ queryKey: getGetWatchlistQueryKey() })}
           >
-            <RefreshCw className="mr-2 h-4 w-4" />Refresh
+            <RefreshCw className="h-3.5 w-3.5" />
           </Button>
         </div>
       </div>
 
-      {/* ── Regime banner ── */}
       <MarketRegimeBanner />
 
-      {/* ── Alert permission + controls ── */}
-      <Card className={`border ${
-        permission === "granted"
-          ? "border-emerald-500/30 bg-emerald-950/20"
-          : permission === "denied"
-          ? "border-rose-500/30 bg-rose-950/20"
-          : "border-amber-500/30 bg-amber-950/20"
-      }`}>
-        <CardContent className="p-4">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-            {/* Permission status */}
-            <div className="flex items-center gap-3 flex-1">
-              {permission === "granted" ? (
-                <Bell className="h-5 w-5 text-emerald-400 shrink-0" />
-              ) : permission === "denied" ? (
-                <BellOff className="h-5 w-5 text-rose-400 shrink-0" />
-              ) : (
-                <BellRing className="h-5 w-5 text-amber-400 shrink-0" />
-              )}
-              <div>
-                {permission === "granted" ? (
+      {/* ── Notification permission strip ── */}
+      {permission !== "granted" && (
+        <div className={`rounded-lg border px-4 py-3 flex items-center gap-3 ${
+          permission === "denied"
+            ? "border-rose-500/30 bg-rose-950/20"
+            : "border-amber-500/30 bg-amber-950/20"
+        }`}>
+          {permission === "denied"
+            ? <BellOff className="h-4 w-4 text-rose-400 shrink-0" />
+            : <BellRing className="h-4 w-4 text-amber-400 shrink-0" />
+          }
+          <div className="flex-1 min-w-0">
+            {permission === "denied" ? (
+              <p className="text-sm text-rose-300 font-semibold">Notifications blocked — allow them in browser settings</p>
+            ) : (
+              <p className="text-sm text-amber-300 font-semibold">Enable push notifications for pullback alerts</p>
+            )}
+          </div>
+          {permission !== "denied" && (
+            <Button size="sm" className="h-7 text-xs shrink-0" onClick={requestPermission}>Enable</Button>
+          )}
+        </div>
+      )}
+
+      {/* ── Main split layout ── */}
+      <div className="flex gap-4 min-h-0 flex-1">
+        {/* Left: stock card list */}
+        <div className={`flex-1 min-w-0 rounded-xl border border-border overflow-hidden bg-card flex flex-col ${selectedItem ? "hidden md:flex" : ""}`}>
+          {/* Column headers */}
+          <div className="flex items-center gap-3 px-4 py-2 border-b border-border bg-muted/30 text-[10px] font-semibold text-muted-foreground uppercase tracking-wide">
+            <div className="w-10 shrink-0" />
+            <div className="w-32 shrink-0">Company</div>
+            <div className="w-20 shrink-0 hidden sm:block">Performance</div>
+            <div className="w-28 shrink-0 hidden md:block">3M Chart</div>
+            <div className="flex-1 text-right hidden sm:block">Price &amp; P&L</div>
+            <div className="w-20 shrink-0" />
+          </div>
+
+          {/* Rows */}
+          <div className="flex-1 overflow-y-auto">
+            {isLoading ? (
+              Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className="flex items-center gap-3 px-4 py-3 border-b border-border/50">
+                  <Skeleton className="w-10 h-10 rounded-full" />
+                  <div className="flex-1 space-y-1.5">
+                    <Skeleton className="h-4 w-24" />
+                    <Skeleton className="h-3 w-36" />
+                  </div>
+                  <Skeleton className="w-28 h-10" />
+                  <Skeleton className="w-20 h-8" />
+                </div>
+              ))
+            ) : filteredItems.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-48 text-center text-muted-foreground">
+                <BarChart2 className="h-10 w-10 mb-3 opacity-20" />
+                {data?.items?.length === 0 ? (
                   <>
-                    <p className="text-sm font-semibold text-emerald-300">Push notifications active</p>
-                    <p className="text-xs text-muted-foreground">You'll get a browser alert when a watchlist stock enters a pullback zone during market hours.</p>
-                  </>
-                ) : permission === "denied" ? (
-                  <>
-                    <p className="text-sm font-semibold text-rose-300">Notifications blocked</p>
-                    <p className="text-xs text-muted-foreground">Click the lock icon in your browser's address bar and allow notifications to re-enable alerts.</p>
+                    <p className="text-sm font-medium">Your watchlist is empty</p>
+                    <p className="text-xs mt-1">Add stocks from the Screener or Stocks page</p>
+                    <Button size="sm" variant="outline" className="mt-4 gap-2" onClick={() => setImportOpen(true)}>
+                      <Upload className="h-3.5 w-3.5" />Import from Broker
+                    </Button>
                   </>
                 ) : (
-                  <>
-                    <p className="text-sm font-semibold text-amber-300">Enable push notifications</p>
-                    <p className="text-xs text-muted-foreground">Get an instant browser alert when a watchlist stock enters a VWAP pullback zone — even when this tab is in the background.</p>
-                  </>
+                  <p className="text-sm">No stocks match "{search}"</p>
                 )}
               </div>
-            </div>
-
-            {/* Controls */}
-            <div className="flex items-center gap-2 shrink-0">
-              {permission === "granted" && (
-                <Button
-                  size="sm"
-                  variant={alertsEnabled ? "default" : "outline"}
-                  className={alertsEnabled ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30" : ""}
-                  onClick={() => { setAlertsEnabled(p => !p); clearUnread(); }}
-                >
-                  {alertsEnabled
-                    ? <><CheckCircle2 className="mr-2 h-3.5 w-3.5" />Alerts ON</>
-                    : <><BellOff className="mr-2 h-3.5 w-3.5" />Alerts OFF</>
-                  }
-                </Button>
-              )}
-            </div>
+            ) : filteredItems.map(item => {
+              const spark = sparklines?.[item.symbol] ?? [];
+              const hasAlert = combinedAlerts.some(
+                a => a.symbol === item.symbol &&
+                Date.now() - new Date(a.timestamp).getTime() < 60 * 60 * 1000
+              );
+              return (
+                <WatchlistRow
+                  key={item.id}
+                  item={item}
+                  sparkline={spark}
+                  hasAlert={hasAlert}
+                  isSelected={selectedId === item.id}
+                  onSelect={() => setSelectedId(prev => prev === item.id ? null : item.id)}
+                  onRemove={e => handleRemove(item.id, item.symbol, e)}
+                />
+              );
+            })}
           </div>
+        </div>
 
-          {/* Alert conditions legend */}
-          <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap gap-x-6 gap-y-1.5 text-[11px] text-muted-foreground">
-            <div className="flex items-center gap-1.5"><span className="text-amber-400">📈</span> <span><span className="text-white/70 font-medium">Pullback</span> — 0–2.5% above VWAP, rising slope &amp; buying flow</span></div>
-            <div className="flex items-center gap-1.5"><span className="text-blue-400">⚡</span> <span><span className="text-white/70 font-medium">VWAP Cross</span> — fresh cross above VWAP with rising slope</span></div>
-            <div className="flex items-center gap-1.5"><span className="text-emerald-400">🚀</span> <span><span className="text-white/70 font-medium">Breakout</span> — Score ≥ 4, BULLISH signal</span></div>
-            <div className="flex items-center gap-1.5"><ShieldCheck className="h-3 w-3 text-white/50" /> <span>Regime-aware: no BULLISH alerts in Bear regime · 30-min cooldown per symbol</span></div>
+        {/* Right: detail panel */}
+        {selectedItem && (
+          <div className="w-80 xl:w-96 shrink-0 rounded-xl border border-border bg-card overflow-hidden flex flex-col">
+            <DetailPanel
+              item={selectedItem}
+              sparkline={sparklines?.[selectedItem.symbol] ?? []}
+              alerts={combinedAlerts}
+              onClose={() => setSelectedId(null)}
+              onRemove={() => handleRemove(selectedItem.id, selectedItem.symbol)}
+            />
           </div>
-        </CardContent>
-      </Card>
+        )}
+      </div>
 
-      {/* ── Watchlist table ── */}
-      <Card>
-        <CardContent className="p-0">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="pl-6">Symbol</TableHead>
-                <TableHead>Price</TableHead>
-                <TableHead>Today's Change</TableHead>
-                <TableHead>P&amp;L (Since Add)</TableHead>
-                <TableHead>RSI</TableHead>
-                <TableHead>Signal</TableHead>
-                <TableHead className="text-right pr-6">Action</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {isLoading ? (
-                Array.from({ length: 5 }).map((_, i) => (
-                  <TableRow key={i}>
-                    {Array.from({ length: 7 }).map((_, j) => (
-                      <TableCell key={j} className={j === 0 ? "pl-6" : j === 6 ? "pr-6 text-right" : ""}>
-                        <Skeleton className="h-5 w-full max-w-[80px]" />
-                      </TableCell>
-                    ))}
-                  </TableRow>
-                ))
-              ) : data?.items.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
-                    Your watchlist is empty. Add stocks from the Screener or Stocks page.
-                  </TableCell>
-                </TableRow>
-              ) : data?.items.map((item) => {
-                const plValue = item.currentPrice - item.addedPrice;
-                const plPct   = (plValue / item.addedPrice) * 100;
-                const hasRecentAlert = combinedAlerts.some(
-                  a => a.symbol === item.symbol &&
-                    Date.now() - new Date(a.timestamp).getTime() < 60 * 60 * 1000
-                );
-                return (
-                  <TableRow key={item.id} className={hasRecentAlert ? "bg-amber-950/20" : ""}>
-                    <TableCell className="pl-6">
-                      <div className="flex items-center gap-1.5">
-                        <Link href={`/stocks/${item.symbol}`} className="font-medium hover:underline hover:text-primary">
-                          {item.symbol}
-                        </Link>
-                        {hasRecentAlert && (
-                          <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 animate-pulse">ALERT</span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="font-mono">₹{item.currentPrice.toFixed(2)}</TableCell>
-                    <TableCell><PriceChange change={item.change} changePct={item.changePct} /></TableCell>
-                    <TableCell><PriceChange change={plValue} changePct={plPct} showIcon /></TableCell>
-                    <TableCell><RsiBadge value={item.indicators?.rsi14} /></TableCell>
-                    <TableCell>
-                      {item.signalType ? (
-                        <span className={item.signalType === "BULLISH" ? "text-green-500 text-xs font-bold" : "text-red-500 text-xs font-bold"}>
-                          {item.signalType}
-                        </span>
-                      ) : "—"}
-                    </TableCell>
-                    <TableCell className="text-right pr-4">
-                      <div className="flex items-center justify-end gap-0">
-                        <AlertButton symbol={item.symbol} currentPrice={item.currentPrice} />
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => handleRemove(item.id, item.symbol)}
-                          disabled={removeFromWatchlist.isPending}
-                          className="h-7 w-7"
-                        >
-                          <Trash2 className="h-4 w-4 text-muted-foreground hover:text-destructive" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-
-      {/* ── Alert history ── */}
-      <Card>
-        <CardHeader className="pb-3 border-b">
-          <div className="flex items-center justify-between">
-            <div>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <BellRing className="h-4 w-4 text-amber-400" />
-                Alert History
-                {unreadCount > 0 && (
-                  <span className="ml-1 bg-amber-500 text-black text-[10px] font-bold px-1.5 py-0.5 rounded-full">{unreadCount} new</span>
-                )}
-              </CardTitle>
-              <CardDescription className="text-xs mt-0.5">Pullback, VWAP cross, and breakout alerts for your watchlist stocks</CardDescription>
-            </div>
+      {/* ── Alert history strip ── */}
+      {combinedAlerts.length > 0 && (
+        <div className="rounded-xl border border-border bg-card overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-border">
             <div className="flex items-center gap-2">
+              <BellRing className="h-4 w-4 text-amber-400" />
+              <span className="font-semibold text-sm">Alert History</span>
               {unreadCount > 0 && (
-                <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={clearUnread}>
-                  Mark all read
-                </Button>
+                <span className="bg-amber-500 text-black text-[10px] font-bold px-1.5 py-0.5 rounded-full">{unreadCount} new</span>
               )}
-              {combinedAlerts.length > 0 && (
-                <Button size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground" onClick={clearAll}>
-                  Clear
-                </Button>
-              )}
+            </div>
+            <div className="flex gap-2">
+              {unreadCount > 0 && <Button size="sm" variant="ghost" className="h-6 text-xs" onClick={clearUnread}>Mark read</Button>}
+              <Button size="sm" variant="ghost" className="h-6 text-xs text-muted-foreground" onClick={clearAll}>Clear</Button>
             </div>
           </div>
-        </CardHeader>
-        <CardContent className="p-0">
-          {combinedAlerts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-12 text-center text-muted-foreground">
-              <Bell className="h-8 w-8 mb-3 opacity-30" />
-              <p className="text-sm font-medium">No alerts yet</p>
-              <p className="text-xs mt-1">Alerts fire automatically every 5 min during market hours (9:15–15:30 IST)</p>
-              <Button size="sm" variant="outline" className="mt-4" onClick={handleCheckNow} disabled={checking}>
-                <Zap className="mr-2 h-3.5 w-3.5" />Run check now
-              </Button>
-            </div>
-          ) : (
-            <div className="divide-y divide-border">
-              {combinedAlerts.map((alert, i) => (
-                <div key={`${alert.symbol}-${alert.timestamp}-${i}`} className="flex items-start gap-4 px-5 py-3 hover:bg-muted/30 transition-colors">
-                  {/* Icon */}
-                  <div className="shrink-0 mt-0.5">
-                    {alert.alertType === "PULLBACK"   && <TrendingUp className="h-4 w-4 text-amber-400" />}
-                    {alert.alertType === "VWAP_CROSS" && <Zap        className="h-4 w-4 text-blue-400"  />}
-                    {alert.alertType === "BREAKOUT"   && <Rocket      className="h-4 w-4 text-emerald-400" />}
+          <div className="divide-y divide-border max-h-48 overflow-y-auto">
+            {combinedAlerts.map((alert, i) => (
+              <div key={`${alert.symbol}-${alert.timestamp}-${i}`} className="flex items-start gap-3 px-4 py-2.5 hover:bg-muted/30">
+                <div className="shrink-0 mt-0.5">
+                  {alert.alertType === "PULLBACK"   && <TrendingUp className="h-3.5 w-3.5 text-amber-400" />}
+                  {alert.alertType === "VWAP_CROSS" && <Zap        className="h-3.5 w-3.5 text-blue-400"  />}
+                  {alert.alertType === "BREAKOUT"   && <Rocket      className="h-3.5 w-3.5 text-emerald-400" />}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Link href={`/stocks/${alert.symbol}`} className="font-semibold text-xs hover:underline hover:text-primary" onClick={e => e.stopPropagation()}>
+                      {alert.symbol}
+                    </Link>
+                    <span className="text-[10px] text-muted-foreground">{alert.alertType}</span>
                   </div>
-                  {/* Main info */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Link href={`/stocks/${alert.symbol}`} className="font-semibold text-sm hover:underline hover:text-primary">
-                        {alert.symbol}
-                      </Link>
-                      <AlertTypePill type={alert.alertType} />
-                      {alert.regime && <RegimePill regime={alert.regime} />}
-                    </div>
-                    <p className="text-xs text-muted-foreground mt-0.5">{alert.body}</p>
-                  </div>
-                  {/* Score + Time */}
-                  <div className="shrink-0 text-right">
-                    <div className="text-xs font-bold font-mono text-emerald-400">Score {alert.score}</div>
-                    <div className="flex items-center gap-1 text-[10px] text-muted-foreground mt-0.5 justify-end">
-                      <Clock className="h-3 w-3" />
-                      {timeAgo(alert.timestamp)}
-                    </div>
+                  <p className="text-[11px] text-muted-foreground truncate">{alert.body}</p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <div className="text-[10px] font-bold text-emerald-400">Score {alert.score}</div>
+                  <div className="text-[9px] text-muted-foreground flex items-center gap-0.5 justify-end mt-0.5">
+                    <Clock className="h-2.5 w-2.5" />
+                    {timeAgo(alert.timestamp)}
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Dialogs */}
+      <BrokerImportDialog open={importOpen} onClose={() => setImportOpen(false)} />
     </div>
   );
 }
