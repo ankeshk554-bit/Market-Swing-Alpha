@@ -236,4 +236,46 @@ router.get("/stocks/:symbol/orderflow", async (req, res) => {
   });
 });
 
+// GET /api/stocks/:symbol/quick — works for ANY NSE stock (not just universe)
+// Tries universe first, then falls back to Yahoo Finance with .NS suffix
+router.get("/stocks/:symbol/quick", async (req, res) => {
+  const symbol = (req.params.symbol ?? "").toUpperCase().trim();
+  if (!symbol) { res.status(400).json({ error: "Symbol required" }); return; }
+
+  const period = (req.query.period as string) ?? "3mo";
+
+  // Check if in universe — use canonical yahoo symbol
+  const universeEntry = STOCK_UNIVERSE.find(s => s.symbol === symbol);
+  const yahooSym = universeEntry?.yahooSymbol ?? `${symbol}.NS`;
+
+  const [quote, bars] = await Promise.all([
+    import("../lib/yahooFetcher.js").then(m => m.fetchQuote(yahooSym)),
+    fetchHistoricalBars(yahooSym, period as "1mo" | "3mo" | "6mo" | "1y"),
+  ]);
+
+  if (!quote && !bars.length) {
+    res.status(404).json({ error: `Could not fetch data for ${symbol}` });
+    return;
+  }
+
+  const indicators = bars.length >= 20 ? computeAllIndicators(bars) : null;
+
+  res.json({
+    symbol,
+    name: quote?.longName ?? quote?.shortName ?? universeEntry?.name ?? symbol,
+    exchange: universeEntry?.exchange ?? "NSE",
+    sector: universeEntry?.sector ?? null,
+    inUniverse: !!universeEntry,
+    currentPrice: quote?.regularMarketPrice ?? bars.at(-1)?.close ?? 0,
+    change: quote?.regularMarketChange ?? 0,
+    changePct: quote?.regularMarketChangePercent ?? 0,
+    volume: quote?.regularMarketVolume ?? 0,
+    marketCap: quote?.marketCap ?? null,
+    high52w: quote?.fiftyTwoWeekHigh ?? null,
+    low52w: quote?.fiftyTwoWeekLow ?? null,
+    history: bars,
+    indicators,
+  });
+});
+
 export default router;

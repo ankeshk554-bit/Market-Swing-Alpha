@@ -1,0 +1,740 @@
+import React, { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
+} from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { toast } from "sonner";
+import {
+  Zap, Plus, Trash2, Play, CheckCircle2, XCircle, AlertTriangle,
+  Clock, BarChart3, Activity, RefreshCw, Info,
+} from "lucide-react";
+
+const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+interface RuleConditions {
+  minVwapScore?: number;
+  requireAboveVwap?: boolean;
+  requireMtfFull?: boolean;
+  maxDistancePct?: number;
+  requirePullback?: boolean;
+  requireMarketRegimeBull?: boolean;
+  requireBuyFlow?: boolean;
+}
+
+interface RuleAction {
+  type: "BUY" | "SELL" | "ALERT_ONLY";
+  quantity?: number;
+  quantityMode?: "fixed" | "capital_pct";
+  capitalPct?: number;
+  priceType: "MKT" | "LMT";
+  product: "C" | "M";
+}
+
+interface AutoTradeRule {
+  id: number;
+  name: string;
+  symbol: string | null;
+  conditions: RuleConditions;
+  action: RuleAction;
+  enabled: boolean;
+  maxTradesPerDay: number;
+  tradesTodayCount: number;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+}
+
+interface AutoTradeLog {
+  id: number;
+  ruleId: number;
+  ruleName: string;
+  symbol: string;
+  action: string;
+  triggerReason: string;
+  orderId: string | null;
+  status: string;
+  price: number | null;
+  quantity: number | null;
+  error: string | null;
+  createdAt: string;
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function timeAgo(iso: string) {
+  const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (diff < 60) return `${diff}s ago`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
+function statusColor(status: string) {
+  switch (status) {
+    case "ORDER_PLACED": return "text-emerald-400 bg-emerald-950/30 border-emerald-500/40";
+    case "ALERT_SENT": return "text-blue-400 bg-blue-950/30 border-blue-500/40";
+    case "TRIGGERED": return "text-amber-400 bg-amber-950/30 border-amber-500/40";
+    case "FAILED": return "text-rose-400 bg-rose-950/30 border-rose-500/40";
+    default: return "text-muted-foreground bg-muted/20 border-border";
+  }
+}
+
+// ─── Rule Card ────────────────────────────────────────────────────────────────
+
+function RuleCard({ rule, onToggle, onDelete, onTrigger }: {
+  rule: AutoTradeRule;
+  onToggle: (id: number, enabled: boolean) => void;
+  onDelete: (id: number) => void;
+  onTrigger: (id: number) => void;
+}) {
+  const [triggerSymbol, setTriggerSymbol] = useState(rule.symbol ?? "");
+  const [showTriggerInput, setShowTriggerInput] = useState(false);
+  const cond = rule.conditions;
+  const act = rule.action;
+
+  const conditionTags = [
+    cond.minVwapScore !== undefined && `Score ≥ ${cond.minVwapScore}`,
+    cond.requireAboveVwap && "Above VWAP",
+    cond.requireMtfFull && "MTF FULL",
+    cond.requirePullback && "Pullback",
+    cond.requireMarketRegimeBull && "Bull Regime",
+    cond.requireBuyFlow && "Buy Flow",
+    cond.maxDistancePct !== undefined && `<${cond.maxDistancePct}% from VWAP`,
+  ].filter(Boolean) as string[];
+
+  return (
+    <Card className={`border transition-colors ${rule.enabled ? "border-emerald-500/20 bg-emerald-950/5" : "border-border opacity-70"}`}>
+      <CardContent className="p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-semibold text-sm">{rule.name}</span>
+              {rule.symbol && (
+                <Badge variant="outline" className="font-mono text-[10px]">{rule.symbol}</Badge>
+              )}
+              {!rule.symbol && (
+                <Badge variant="outline" className="text-[10px] text-muted-foreground">Any symbol</Badge>
+              )}
+              <Badge className={`text-[10px] border ${act.type === "BUY" ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30" : act.type === "SELL" ? "bg-rose-500/20 text-rose-300 border-rose-500/30" : "bg-blue-500/20 text-blue-300 border-blue-500/30"}`}>
+                {act.type === "ALERT_ONLY" ? "Alert Only" : act.type}
+              </Badge>
+            </div>
+
+            {/* Condition tags */}
+            <div className="flex flex-wrap gap-1 mt-2">
+              {conditionTags.length === 0
+                ? <span className="text-[10px] text-muted-foreground/60">No conditions (triggers on any signal)</span>
+                : conditionTags.map(t => (
+                  <span key={t} className="text-[10px] bg-muted/40 border border-border rounded px-1.5 py-0.5 text-muted-foreground">{t}</span>
+                ))
+              }
+            </div>
+
+            {/* Action detail */}
+            <p className="text-[11px] text-muted-foreground mt-1.5">
+              {act.type !== "ALERT_ONLY" && (
+                <>
+                  {act.quantityMode === "capital_pct"
+                    ? `${act.capitalPct}% of capital`
+                    : `${act.quantity ?? 1} shares`}
+                  {" · "}{act.priceType} · {act.product === "C" ? "CNC (delivery)" : "MIS (intraday)"}
+                  {" · "}
+                </>
+              )}
+              Max {rule.maxTradesPerDay} trade{rule.maxTradesPerDay !== 1 ? "s" : ""}/day
+              {" · "}Today: {rule.tradesTodayCount}
+              {rule.lastTriggeredAt && ` · Last: ${timeAgo(rule.lastTriggeredAt)}`}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <Switch
+              checked={rule.enabled}
+              onCheckedChange={v => onToggle(rule.id, v)}
+            />
+          </div>
+        </div>
+
+        <div className="flex gap-2 mt-3 pt-3 border-t border-border/40">
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs"
+            onClick={() => setShowTriggerInput(!showTriggerInput)}
+          >
+            <Play className="h-3 w-3 mr-1" /> Test Trigger
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
+            onClick={() => onDelete(rule.id)}
+          >
+            <Trash2 className="h-3 w-3 mr-1" /> Delete
+          </Button>
+        </div>
+
+        {showTriggerInput && (
+          <div className="flex gap-2 mt-2">
+            <Input
+              placeholder={rule.symbol ?? "Enter symbol (e.g. RELIANCE)"}
+              value={triggerSymbol}
+              onChange={e => setTriggerSymbol(e.target.value.toUpperCase())}
+              className="h-7 text-xs font-mono"
+            />
+            <Button
+              size="sm"
+              className="h-7 text-xs bg-amber-600 hover:bg-amber-500"
+              onClick={() => {
+                if (!triggerSymbol) { toast.error("Enter a symbol"); return; }
+                onTrigger(rule.id);
+                setShowTriggerInput(false);
+              }}
+            >
+              Fire
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Add Rule Dialog ──────────────────────────────────────────────────────────
+
+const DEFAULT_FORM = {
+  name: "",
+  symbol: "",
+  minVwapScore: "4",
+  requireAboveVwap: true,
+  requireMtfFull: false,
+  requirePullback: false,
+  requireMarketRegimeBull: true,
+  requireBuyFlow: false,
+  maxDistancePct: "",
+  actionType: "BUY" as "BUY" | "SELL" | "ALERT_ONLY",
+  quantityMode: "fixed" as "fixed" | "capital_pct",
+  quantity: "1",
+  capitalPct: "5",
+  priceType: "MKT" as "MKT" | "LMT",
+  product: "C" as "C" | "M",
+  maxTradesPerDay: "1",
+};
+
+function AddRuleDialog({ open, onClose, onSave }: {
+  open: boolean;
+  onClose: () => void;
+  onSave: (rule: Omit<AutoTradeRule, "id" | "tradesTodayCount" | "lastTriggeredAt" | "createdAt">) => void;
+}) {
+  const [form, setForm] = useState(DEFAULT_FORM);
+  function set<K extends keyof typeof DEFAULT_FORM>(k: K, v: typeof DEFAULT_FORM[K]) {
+    setForm(f => ({ ...f, [k]: v }));
+  }
+
+  function handleSave() {
+    if (!form.name.trim()) { toast.error("Rule name is required"); return; }
+
+    const conditions: RuleConditions = {};
+    if (form.minVwapScore) conditions.minVwapScore = parseInt(form.minVwapScore);
+    if (form.requireAboveVwap) conditions.requireAboveVwap = true;
+    if (form.requireMtfFull) conditions.requireMtfFull = true;
+    if (form.requirePullback) conditions.requirePullback = true;
+    if (form.requireMarketRegimeBull) conditions.requireMarketRegimeBull = true;
+    if (form.requireBuyFlow) conditions.requireBuyFlow = true;
+    if (form.maxDistancePct) conditions.maxDistancePct = parseFloat(form.maxDistancePct);
+
+    const action: RuleAction = {
+      type: form.actionType,
+      priceType: form.priceType,
+      product: form.product,
+      quantityMode: form.quantityMode,
+    };
+    if (form.quantityMode === "fixed") action.quantity = parseInt(form.quantity);
+    else action.capitalPct = parseFloat(form.capitalPct);
+
+    onSave({
+      name: form.name,
+      symbol: form.symbol.trim() || null,
+      conditions,
+      action,
+      enabled: true,
+      maxTradesPerDay: parseInt(form.maxTradesPerDay),
+    });
+
+    setForm(DEFAULT_FORM);
+    onClose();
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onClose}>
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Zap className="h-4 w-4 text-amber-400" /> Create Auto-Trade Rule
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-4 py-2">
+          {/* Name & symbol */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs">Rule Name *</Label>
+              <Input placeholder="e.g. VWAP Bounce BUY" value={form.name} onChange={e => set("name", e.target.value)} className="h-8 text-sm" />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs">Symbol (optional)</Label>
+              <Input placeholder="Any NSE stock" value={form.symbol} onChange={e => set("symbol", e.target.value.toUpperCase())} className="h-8 text-sm font-mono" />
+            </div>
+          </div>
+
+          <Separator />
+
+          {/* Conditions */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Entry Conditions (all must be true)</p>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs">Min VWAP Score</Label>
+                <Select value={form.minVwapScore} onValueChange={v => set("minVwapScore", v)}>
+                  <SelectTrigger className="w-28 h-7 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="">Any</SelectItem>
+                    {[1,2,3,4,5,6].map(n => <SelectItem key={n} value={String(n)}>≥ {n}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              {[
+                { key: "requireAboveVwap", label: "Price above VWAP" },
+                { key: "requireMtfFull", label: "MTF Alignment = FULL" },
+                { key: "requirePullback", label: "Pullback to VWAP setup" },
+                { key: "requireMarketRegimeBull", label: "Market Regime = BULL (Nifty 50 > 20EMA)" },
+                { key: "requireBuyFlow", label: "Buying order flow dominates" },
+              ].map(({ key, label }) => (
+                <div key={key} className="flex items-center justify-between">
+                  <Label className="text-xs text-muted-foreground">{label}</Label>
+                  <Switch
+                    checked={form[key as keyof typeof DEFAULT_FORM] as boolean}
+                    onCheckedChange={v => set(key as keyof typeof DEFAULT_FORM, v as any)}
+                  />
+                </div>
+              ))}
+              <div className="flex items-center justify-between">
+                <Label className="text-xs text-muted-foreground">Max % from VWAP</Label>
+                <Input
+                  placeholder="e.g. 1.5"
+                  value={form.maxDistancePct}
+                  onChange={e => set("maxDistancePct", e.target.value)}
+                  className="w-28 h-7 text-xs text-right"
+                />
+              </div>
+            </div>
+          </div>
+
+          <Separator />
+
+          {/* Action */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Order Action</p>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs">Action Type</Label>
+                <Select value={form.actionType} onValueChange={v => set("actionType", v as any)}>
+                  <SelectTrigger className="w-36 h-7 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="BUY">BUY (long)</SelectItem>
+                    <SelectItem value="SELL">SELL (exit/short)</SelectItem>
+                    <SelectItem value="ALERT_ONLY">Alert only (no order)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {form.actionType !== "ALERT_ONLY" && (
+                <>
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs">Quantity Mode</Label>
+                    <Select value={form.quantityMode} onValueChange={v => set("quantityMode", v as any)}>
+                      <SelectTrigger className="w-36 h-7 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="fixed">Fixed shares</SelectItem>
+                        <SelectItem value="capital_pct">% of capital</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {form.quantityMode === "fixed" ? (
+                    <div className="flex items-center justify-between">
+                      <Label className="text-xs text-muted-foreground">Shares to buy</Label>
+                      <Input value={form.quantity} onChange={e => set("quantity", e.target.value)} className="w-28 h-7 text-xs text-right" type="number" min="1" />
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between">
+                      <Label className="text-xs text-muted-foreground">% of available capital</Label>
+                      <Input value={form.capitalPct} onChange={e => set("capitalPct", e.target.value)} className="w-28 h-7 text-xs text-right" type="number" min="0.5" max="100" step="0.5" />
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs">Order Type</Label>
+                    <Select value={form.priceType} onValueChange={v => set("priceType", v as any)}>
+                      <SelectTrigger className="w-36 h-7 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="MKT">Market (MKT)</SelectItem>
+                        <SelectItem value="LMT">Limit (LMT)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs">Product</Label>
+                    <Select value={form.product} onValueChange={v => set("product", v as any)}>
+                      <SelectTrigger className="w-36 h-7 text-xs"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="C">CNC – Delivery</SelectItem>
+                        <SelectItem value="M">MIS – Intraday</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </>
+              )}
+              <div className="flex items-center justify-between">
+                <Label className="text-xs">Max trades per day</Label>
+                <Input value={form.maxTradesPerDay} onChange={e => set("maxTradesPerDay", e.target.value)} className="w-28 h-7 text-xs text-right" type="number" min="1" max="10" />
+              </div>
+            </div>
+          </div>
+
+          {/* Disclaimer */}
+          <div className="flex gap-2 rounded-lg border border-amber-500/20 bg-amber-950/10 p-2.5 text-[10px] text-amber-300/80">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-400" />
+            <span>
+              Auto-trading places real orders through your Shoonya broker account. Ensure Shoonya credentials are configured in Settings and you understand the risks before enabling this rule.
+            </span>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button onClick={handleSave} className="bg-emerald-600 hover:bg-emerald-500">
+            <Zap className="h-4 w-4 mr-1" /> Create Rule
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─── Log item ─────────────────────────────────────────────────────────────────
+
+function LogItem({ log }: { log: AutoTradeLog }) {
+  const sc = statusColor(log.status);
+  return (
+    <div className="flex items-start gap-3 py-2.5 border-b border-border/30 last:border-0">
+      <div className={`mt-0.5 rounded px-1.5 py-0.5 text-[9px] font-bold border shrink-0 ${sc}`}>
+        {log.status.replace("_", " ")}
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-xs font-semibold font-mono">{log.symbol}</span>
+          <span className={`text-[10px] font-bold ${log.action === "BUY" ? "text-emerald-400" : log.action === "SELL" ? "text-rose-400" : "text-blue-400"}`}>{log.action}</span>
+          {log.quantity && <span className="text-[10px] text-muted-foreground">{log.quantity} shares</span>}
+          {log.orderId && <span className="text-[10px] font-mono text-muted-foreground/60">#{log.orderId}</span>}
+        </div>
+        <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{log.triggerReason}</p>
+        {log.error && <p className="text-[10px] text-rose-400 mt-0.5">{log.error}</p>}
+      </div>
+      <span className="text-[9px] text-muted-foreground/60 shrink-0">{timeAgo(log.createdAt)}</span>
+    </div>
+  );
+}
+
+// ─── Main Page ────────────────────────────────────────────────────────────────
+
+export default function AutoTrade() {
+  const qc = useQueryClient();
+  const [showAddDialog, setShowAddDialog] = useState(false);
+  const [triggerTarget, setTriggerTarget] = useState<{ ruleId: number; symbol: string } | null>(null);
+
+  const { data: rulesData, isLoading: rulesLoading } = useQuery<{ rules: AutoTradeRule[] }>({
+    queryKey: ["autotrade-rules"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/autotrade/rules`);
+      if (!r.ok) throw new Error("Failed");
+      return r.json();
+    },
+    staleTime: 30_000,
+  });
+
+  const { data: logsData, isLoading: logsLoading } = useQuery<{ logs: AutoTradeLog[] }>({
+    queryKey: ["autotrade-logs"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/autotrade/logs`);
+      if (!r.ok) throw new Error("Failed");
+      return r.json();
+    },
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async (body: object) => {
+      const r = await fetch(`${BASE}/api/autotrade/rules`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!r.ok) throw new Error("Failed to create rule");
+      return r.json();
+    },
+    onSuccess: () => { toast.success("Auto-trade rule created"); qc.invalidateQueries({ queryKey: ["autotrade-rules"] }); },
+    onError: () => toast.error("Failed to create rule"),
+  });
+
+  const toggleMutation = useMutation({
+    mutationFn: async ({ id, enabled }: { id: number; enabled: boolean }) => {
+      const r = await fetch(`${BASE}/api/autotrade/rules/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!r.ok) throw new Error("Failed");
+      return r.json();
+    },
+    onSuccess: (_, { enabled }) => {
+      toast.success(enabled ? "Rule enabled" : "Rule paused");
+      qc.invalidateQueries({ queryKey: ["autotrade-rules"] });
+    },
+    onError: () => toast.error("Failed to update rule"),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const r = await fetch(`${BASE}/api/autotrade/rules/${id}`, { method: "DELETE" });
+      if (!r.ok) throw new Error("Failed");
+    },
+    onSuccess: () => { toast.success("Rule deleted"); qc.invalidateQueries({ queryKey: ["autotrade-rules"] }); },
+    onError: () => toast.error("Failed to delete rule"),
+  });
+
+  const triggerMutation = useMutation({
+    mutationFn: async ({ ruleId, symbol }: { ruleId: number; symbol: string }) => {
+      const r = await fetch(`${BASE}/api/autotrade/rules/${ruleId}/trigger`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol }),
+      });
+      if (!r.ok) throw new Error("Trigger failed");
+      return r.json();
+    },
+    onSuccess: result => {
+      if (result.ok) {
+        toast.success(result.dryRun ? "Alert triggered (dry run)" : `Order placed! ID: ${result.orderId ?? "N/A"}`);
+      } else {
+        toast.error(`Trigger failed: ${result.error}`);
+      }
+      qc.invalidateQueries({ queryKey: ["autotrade-logs"] });
+      qc.invalidateQueries({ queryKey: ["autotrade-rules"] });
+    },
+    onError: () => toast.error("Trigger request failed"),
+  });
+
+  const rules = rulesData?.rules ?? [];
+  const logs = logsData?.logs ?? [];
+  const enabledCount = rules.filter(r => r.enabled).length;
+  const todayTriggers = logs.filter(l => {
+    const d = new Date(l.createdAt);
+    const now = new Date();
+    return d.toDateString() === now.toDateString();
+  }).length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight flex items-center gap-2">
+            <Zap className="h-7 w-7 text-amber-400" /> Auto Trade
+          </h1>
+          <p className="text-muted-foreground mt-1">Configure rules that automatically place orders when conditions are met</p>
+        </div>
+        <Button onClick={() => setShowAddDialog(true)} className="bg-emerald-600 hover:bg-emerald-500">
+          <Plus className="h-4 w-4 mr-1" /> New Rule
+        </Button>
+      </div>
+
+      {/* Status bar */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        {[
+          { label: "Total Rules", value: rules.length, icon: BarChart3, color: "text-foreground" },
+          { label: "Active Rules", value: enabledCount, icon: Zap, color: "text-emerald-400" },
+          { label: "Today's Triggers", value: todayTriggers, icon: Activity, color: "text-amber-400" },
+          { label: "Logs (last 50)", value: logs.length, icon: Clock, color: "text-blue-400" },
+        ].map(stat => (
+          <Card key={stat.label}>
+            <CardContent className="p-4 flex items-center gap-3">
+              <stat.icon className={`h-5 w-5 shrink-0 ${stat.color}`} />
+              <div>
+                <p className="text-xs text-muted-foreground">{stat.label}</p>
+                <p className="text-xl font-bold">{stat.value}</p>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* Warning */}
+      <div className="flex gap-2 rounded-lg border border-rose-500/20 bg-rose-950/10 p-3 text-xs text-rose-300/80">
+        <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
+        <div>
+          <strong>Auto-trading places real orders.</strong> Make sure your Shoonya broker credentials are configured in Settings. Rules are evaluated when you manually trigger them or via the "Test Trigger" button below. Automatic scheduled checks run every 5 minutes during market hours (9:15–15:30 IST).
+        </div>
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-6">
+        {/* Rules panel */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Rules ({rules.length})</h2>
+            <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => qc.invalidateQueries({ queryKey: ["autotrade-rules"] })}>
+              <RefreshCw className="h-3 w-3 mr-1" /> Refresh
+            </Button>
+          </div>
+
+          {rulesLoading ? (
+            Array.from({ length: 2 }).map((_, i) => <Skeleton key={i} className="h-28 w-full" />)
+          ) : rules.length === 0 ? (
+            <Card className="border-dashed">
+              <CardContent className="p-8 text-center">
+                <Zap className="h-8 w-8 text-muted-foreground/30 mx-auto mb-3" />
+                <p className="text-sm text-muted-foreground">No rules yet</p>
+                <p className="text-xs text-muted-foreground/60 mt-1">Create your first auto-trade rule to get started</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="mt-4"
+                  onClick={() => setShowAddDialog(true)}
+                >
+                  <Plus className="h-3 w-3 mr-1" /> Create Rule
+                </Button>
+              </CardContent>
+            </Card>
+          ) : (
+            rules.map(rule => (
+              <RuleCard
+                key={rule.id}
+                rule={rule}
+                onToggle={(id, enabled) => toggleMutation.mutate({ id, enabled })}
+                onDelete={id => deleteMutation.mutate(id)}
+                onTrigger={id => {
+                  const r = rules.find(r => r.id === id);
+                  const sym = r?.symbol ?? "";
+                  if (sym) {
+                    triggerMutation.mutate({ ruleId: id, symbol: sym });
+                  } else {
+                    setTriggerTarget({ ruleId: id, symbol: "" });
+                  }
+                }}
+              />
+            ))
+          )}
+
+          {/* Example rules hint */}
+          {rules.length === 0 && (
+            <Card className="border-border/30 bg-muted/10">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-xs flex items-center gap-1.5">
+                  <Info className="h-3.5 w-3.5 text-blue-400" /> Example Rules to Get Started
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {[
+                  { name: "VWAP Pullback BUY", cond: "Score ≥ 4, Above VWAP, Bull Regime", action: "BUY 10 shares MKT CNC" },
+                  { name: "Alert any breakout", cond: "MTF FULL, Pullback to VWAP", action: "Alert Only (no order)" },
+                  { name: "RELIANCE momentum", cond: "Score ≥ 3, Buy Flow", action: "BUY 5% capital MKT MIS" },
+                ].map(ex => (
+                  <div key={ex.name} className="flex gap-2 text-[10px] p-2 rounded bg-muted/20 border border-border/40">
+                    <div className="flex-1">
+                      <p className="font-semibold text-foreground">{ex.name}</p>
+                      <p className="text-muted-foreground">{ex.cond}</p>
+                    </div>
+                    <div className="text-right text-muted-foreground/70">{ex.action}</div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+
+        {/* Activity log */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Activity Log</h2>
+            <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => qc.invalidateQueries({ queryKey: ["autotrade-logs"] })}>
+              <RefreshCw className="h-3 w-3 mr-1" /> Refresh
+            </Button>
+          </div>
+
+          <Card>
+            <CardContent className="p-3">
+              {logsLoading ? (
+                Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-10 w-full mb-2" />)
+              ) : logs.length === 0 ? (
+                <div className="py-8 text-center">
+                  <Clock className="h-8 w-8 text-muted-foreground/30 mx-auto mb-2" />
+                  <p className="text-xs text-muted-foreground">No activity yet</p>
+                  <p className="text-[11px] text-muted-foreground/60 mt-1">Triggers and orders will appear here</p>
+                </div>
+              ) : (
+                <div>
+                  {logs.map(log => <LogItem key={log.id} log={log} />)}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      {/* Add rule dialog */}
+      <AddRuleDialog
+        open={showAddDialog}
+        onClose={() => setShowAddDialog(false)}
+        onSave={rule => createMutation.mutate(rule)}
+      />
+
+      {/* Symbol input dialog for any-symbol rules */}
+      <Dialog open={!!triggerTarget} onOpenChange={() => setTriggerTarget(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Enter Symbol to Trigger</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <Label className="text-xs">NSE Symbol</Label>
+            <Input
+              placeholder="e.g. RELIANCE"
+              value={triggerTarget?.symbol ?? ""}
+              onChange={e => setTriggerTarget(t => t ? { ...t, symbol: e.target.value.toUpperCase() } : t)}
+              className="font-mono"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setTriggerTarget(null)}>Cancel</Button>
+            <Button
+              className="bg-amber-600 hover:bg-amber-500"
+              onClick={() => {
+                if (!triggerTarget?.symbol) { toast.error("Enter a symbol"); return; }
+                triggerMutation.mutate(triggerTarget);
+                setTriggerTarget(null);
+              }}
+            >
+              <Play className="h-4 w-4 mr-1" /> Trigger
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

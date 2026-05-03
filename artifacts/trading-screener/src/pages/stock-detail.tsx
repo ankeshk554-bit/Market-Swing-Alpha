@@ -121,6 +121,169 @@ function DeltaTooltip({ active, payload, label }: any) {
   );
 }
 
+// ─── Quick Stock View (for non-universe stocks) ───────────────────────────────
+
+function QuickStockView({ symbol, quick }: {
+  symbol: string;
+  quick: {
+    symbol: string; name: string; exchange: string; sector: string | null; inUniverse: boolean;
+    currentPrice: number; change: number; changePct: number; volume: number;
+    marketCap: number | null; high52w: number | null; low52w: number | null;
+    history: Array<{ date: string; open: number; high: number; low: number; close: number; volume: number }>;
+    indicators: Record<string, number | null> | null;
+  };
+}) {
+  const [orderOpen, setOrderOpen] = useState(false);
+  const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
+
+  const chartData = quick.history.map(d => ({
+    ...d,
+    dateStr: d.date.split("T")[0],
+    bodyStart: Math.min(d.open, d.close),
+    bodyEnd: Math.max(d.open, d.close),
+    isBullish: d.close >= d.open,
+  }));
+  const minLow = chartData.length ? Math.min(...chartData.map(d => d.low)) * 0.98 : 0;
+  const maxHigh = chartData.length ? Math.max(...chartData.map(d => d.high)) * 1.02 : 0;
+
+  const ind = quick.indicators;
+
+  return (
+    <div className="space-y-6 pb-20">
+      <div className="flex items-center text-sm text-muted-foreground mb-4">
+        <Link href="/stocks" className="hover:text-primary flex items-center">
+          <ArrowLeft className="h-4 w-4 mr-1" /> Back to list
+        </Link>
+      </div>
+
+      {/* Not in universe notice */}
+      <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-950/10 px-4 py-2.5 text-sm text-amber-300">
+        <Activity className="h-4 w-4 shrink-0" />
+        <span><strong>{symbol}</strong> is not in the screener universe — showing live data from Yahoo Finance. Order flow, VWAP analysis and signals are not available.</span>
+      </div>
+
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div>
+          <div className="flex items-center gap-3">
+            <h1 className="text-3xl font-bold tracking-tight">{quick.symbol}</h1>
+            <Badge variant="outline">{quick.exchange}</Badge>
+            {quick.sector && <Badge variant="secondary">{quick.sector}</Badge>}
+          </div>
+          <p className="text-muted-foreground mt-1">{quick.name}</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="text-right">
+            <div className="text-3xl font-bold font-mono">
+              ₹{quick.currentPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </div>
+            <div className={`font-mono text-sm ${quick.changePct >= 0 ? "text-green-500" : "text-red-500"}`}>
+              {quick.changePct >= 0 ? "+" : ""}{quick.change.toFixed(2)} ({quick.changePct >= 0 ? "+" : ""}{quick.changePct.toFixed(2)}%)
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              variant="default"
+              size="sm"
+              className="bg-green-600 hover:bg-green-500"
+              onClick={() => { setOrderSide("BUY"); setOrderOpen(true); }}
+            >
+              <ShoppingCart className="h-4 w-4 mr-1" /> Buy
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => { setOrderSide("SELL"); setOrderOpen(true); }}
+            >
+              Sell
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {/* Key stats */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        {[
+          { label: "52W High", value: quick.high52w ? `₹${quick.high52w.toLocaleString("en-IN")}` : "—" },
+          { label: "52W Low", value: quick.low52w ? `₹${quick.low52w.toLocaleString("en-IN")}` : "—" },
+          { label: "Volume", value: fmtVol(quick.volume) },
+          { label: "Market Cap", value: quick.marketCap ? `₹${(quick.marketCap / 1e9).toFixed(1)}B` : "—" },
+        ].map(stat => (
+          <Card key={stat.label}>
+            <CardContent className="p-4">
+              <p className="text-xs text-muted-foreground">{stat.label}</p>
+              <p className="text-lg font-bold font-mono mt-1">{stat.value}</p>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* Indicators row */}
+      {ind && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Technical Indicators</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-3 md:grid-cols-6 gap-4">
+              {[
+                { label: "RSI 14", value: ind.rsi14?.toFixed(1) ?? "—", color: ind.rsi14 != null ? (ind.rsi14 < 35 ? "text-emerald-400" : ind.rsi14 > 65 ? "text-rose-400" : "text-foreground") : "" },
+                { label: "EMA 20", value: ind.ema20?.toFixed(2) ?? "—", color: ind.ema20 != null && ind.ema20 < quick.currentPrice ? "text-emerald-400" : "text-rose-400" },
+                { label: "EMA 50", value: ind.ema50?.toFixed(2) ?? "—", color: ind.ema50 != null && ind.ema50 < quick.currentPrice ? "text-emerald-400" : "text-rose-400" },
+                { label: "MACD", value: ind.macdLine?.toFixed(2) ?? "—", color: ind.macdLine != null ? (ind.macdLine > 0 ? "text-emerald-400" : "text-rose-400") : "" },
+                { label: "ATR 14", value: ind.atr14?.toFixed(2) ?? "—", color: "text-foreground" },
+                { label: "ADX 14", value: ind.adx14?.toFixed(1) ?? "—", color: ind.adx14 != null ? (ind.adx14 > 25 ? "text-amber-400" : "text-muted-foreground") : "" },
+              ].map(i => (
+                <div key={i.label} className="text-center">
+                  <p className="text-[10px] text-muted-foreground uppercase tracking-wide">{i.label}</p>
+                  <p className={`text-sm font-bold font-mono mt-1 ${i.color}`}>{i.value}</p>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Price chart */}
+      {chartData.length > 0 && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Price History (3 months)</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ResponsiveContainer width="100%" height={320}>
+              <ComposedChart data={chartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
+                <XAxis dataKey="dateStr" tick={{ fontSize: 9, fill: "#94a3b8" }}
+                  tickFormatter={v => { const d = new Date(v); return `${d.getDate()}/${d.getMonth() + 1}`; }}
+                  interval={Math.floor(chartData.length / 8)}
+                />
+                <YAxis domain={[minLow, maxHigh]} tick={{ fontSize: 10, fill: "#94a3b8" }}
+                  tickFormatter={v => `₹${v.toFixed(0)}`} width={65}
+                />
+                <RechartsTooltip content={<PriceTooltip />} />
+                <Bar dataKey="bodyStart" stackId="candle" fill="transparent" />
+                <Bar dataKey="bodyEnd" stackId="candle" radius={[1,1,0,0]}>
+                  {chartData.map((d, i) => (
+                    <Cell key={i} fill={d.isBullish ? "#22c55e" : "#ef4444"} />
+                  ))}
+                </Bar>
+              </ComposedChart>
+            </ResponsiveContainer>
+          </CardContent>
+        </Card>
+      )}
+
+      <OrderDialog
+        open={orderOpen}
+        onClose={() => setOrderOpen(false)}
+        symbol={quick.symbol}
+        currentPrice={quick.currentPrice}
+        defaultSide={orderSide}
+      />
+    </div>
+  );
+}
+
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export default function StockDetail() {
@@ -133,7 +296,7 @@ export default function StockDetail() {
   const [orderOpen, setOrderOpen] = useState(false);
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
 
-  const { data, isLoading } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol } });
+  const { data, isLoading, isError } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol } as any });
   const addToWatchlistMutation = useAddToWatchlist();
 
   const { data: newsData, isLoading: newsLoading } = useQuery<NewsData>({
@@ -225,13 +388,38 @@ export default function StockDetail() {
   );
   const maxProfileVol = useMemo(() => Math.max(...volProfileData.map(b => b.volume), 1), [volProfileData]);
 
-  if (isLoading) return (
+  // Quick-fetch fallback for stocks not in the screener universe
+  const { data: quickData, isLoading: quickLoading } = useQuery<{
+    symbol: string; name: string; exchange: string; sector: string | null; inUniverse: boolean;
+    currentPrice: number; change: number; changePct: number; volume: number;
+    marketCap: number | null; high52w: number | null; low52w: number | null;
+    history: Array<{ date: string; open: number; high: number; low: number; close: number; volume: number }>;
+    indicators: Record<string, number | null> | null;
+  }>({
+    queryKey: ["quick-stock", symbol, period],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/stocks/${symbol}/quick?period=${period}`);
+      if (!r.ok) throw new Error("Not found");
+      return r.json();
+    },
+    enabled: !!symbol && (isError || (!isLoading && !data)),
+    staleTime: 5 * 60 * 1000,
+    retry: 1,
+  });
+
+  if (isLoading || ((isError || !data) && quickLoading)) return (
     <div className="space-y-6">
       <Skeleton className="h-8 w-32" />
       <Skeleton className="h-[400px] w-full" />
     </div>
   );
-  if (!data) return <div>Stock not found</div>;
+
+  // Show lightweight view for non-universe stocks using quick-fetch
+  if ((isError || !data) && quickData) {
+    return <QuickStockView symbol={symbol!} quick={quickData} />;
+  }
+
+  if (!data) return <div className="p-8 text-muted-foreground text-center">Stock "{symbol}" not found. Try searching for a different symbol.</div>;
 
   const stock = data.stock;
   const vwap = ofData?.vwap;

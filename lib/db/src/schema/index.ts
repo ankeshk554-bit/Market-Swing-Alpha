@@ -168,6 +168,49 @@ export const tradeJournalTable = pgTable("trade_journal", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+export const autoTradeRulesTable = pgTable("auto_trade_rules", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  symbol: text("symbol"),
+  conditions: jsonb("conditions").notNull().$type<{
+    minVwapScore?: number;
+    requireAboveVwap?: boolean;
+    requireMtfFull?: boolean;
+    maxDistancePct?: number;
+    requirePullback?: boolean;
+    requireMarketRegimeBull?: boolean;
+    requireBuyFlow?: boolean;
+  }>(),
+  action: jsonb("action").notNull().$type<{
+    type: "BUY" | "SELL" | "ALERT_ONLY";
+    quantity?: number;
+    quantityMode?: "fixed" | "capital_pct";
+    capitalPct?: number;
+    priceType: "MKT" | "LMT";
+    product: "C" | "M";
+  }>(),
+  enabled: boolean("enabled").notNull().default(true),
+  maxTradesPerDay: integer("max_trades_per_day").notNull().default(1),
+  tradesTodayCount: integer("trades_today_count").notNull().default(0),
+  lastTriggeredAt: timestamp("last_triggered_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const autoTradeLogsTable = pgTable("auto_trade_logs", {
+  id: serial("id").primaryKey(),
+  ruleId: integer("rule_id").notNull(),
+  ruleName: text("rule_name").notNull(),
+  symbol: text("symbol").notNull(),
+  action: text("action").notNull(),
+  triggerReason: text("trigger_reason").notNull(),
+  orderId: text("order_id"),
+  status: text("status").notNull(),
+  price: real("price"),
+  quantity: integer("quantity"),
+  error: text("error"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
 export const appSettingsTable = pgTable("app_settings", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),

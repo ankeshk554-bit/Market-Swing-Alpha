@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { db, stocksTable } from "@workspace/db";
 import { desc, asc, eq } from "drizzle-orm";
-import { fetchQuote } from "../lib/yahooFetcher.js";
+import { fetchQuote, fetchHistoricalBars } from "../lib/yahooFetcher.js";
 import { INDEX_UNIVERSE, STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 
 const router = Router();
@@ -131,6 +131,60 @@ router.get("/market/sectors", async (req, res) => {
   })).sort((a, b) => b.changePct - a.changePct);
 
   res.json({ sectors, asOf: new Date().toISOString() });
+});
+
+// GET /api/market/regime  — Nifty 50 vs 20EMA regime check
+router.get("/market/regime", async (_req, res) => {
+  try {
+    const bars = await fetchHistoricalBars("^NSEI", "3mo");
+    if (!bars.length) {
+      res.json({ ok: false, error: "No Nifty 50 data" });
+      return;
+    }
+    const closes: number[] = bars.map((b: { close: number }) => b.close);
+    const price = closes[closes.length - 1];
+
+    // EMA-20
+    const period = 20;
+    const k = 2 / (period + 1);
+    let ema = closes.slice(0, period).reduce((a: number, b: number) => a + b, 0) / period;
+    for (let i = period; i < closes.length; i++) {
+      ema = closes[i] * k + ema * (1 - k);
+    }
+    const aboveEma20 = price > ema;
+    const changePct = bars.length >= 2
+      ? parseFloat(((price - bars[bars.length - 2].close) / bars[bars.length - 2].close * 100).toFixed(2))
+      : 0;
+    const distancePct = parseFloat(((price - ema) / ema * 100).toFixed(2));
+
+    // 5-day trend of EMA slope
+    const emaValues: number[] = [];
+    let runEma = closes.slice(0, period).reduce((a: number, b: number) => a + b, 0) / period;
+    for (let i = period; i < closes.length; i++) {
+      runEma = closes[i] * k + runEma * (1 - k);
+      emaValues.push(runEma);
+    }
+    const emaSlope = emaValues.length >= 5
+      ? ((emaValues[emaValues.length - 1] - emaValues[emaValues.length - 5]) / emaValues[emaValues.length - 5] * 100)
+      : 0;
+
+    res.json({
+      ok: true,
+      price: parseFloat(price.toFixed(2)),
+      ema20: parseFloat(ema.toFixed(2)),
+      aboveEma20,
+      distancePct,
+      changePct,
+      emaSlope: parseFloat(emaSlope.toFixed(3)),
+      signal: aboveEma20 ? "BULL" : "BEAR",
+      advice: aboveEma20
+        ? "Market regime: BULLISH — Safe to take long swings. Prefer Score ≥ 4 VWAP entries."
+        : "Market regime: BEARISH — Avoid new longs. Reduce position sizes. Wait for Nifty reclaim of 20EMA.",
+      asOf: bars[bars.length - 1].date,
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: "Failed to fetch regime data" });
+  }
 });
 
 export default router;

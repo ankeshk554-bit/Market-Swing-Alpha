@@ -21,6 +21,7 @@ import Journal from "@/pages/journal";
 import Positions from "@/pages/positions";
 import Orders from "@/pages/orders";
 import Settings from "@/pages/settings";
+import AutoTrade from "@/pages/autotrade";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -50,6 +51,7 @@ function Router() {
         <Route path="/positions" component={Positions} />
         <Route path="/orders" component={Orders} />
         <Route path="/settings" component={Settings} />
+        <Route path="/autotrade" component={AutoTrade} />
         <Route component={NotFound} />
       </Switch>
     </Layout>
