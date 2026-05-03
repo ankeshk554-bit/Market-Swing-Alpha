@@ -11,9 +11,9 @@ export function Layout({ children }: LayoutProps) {
   const { marketStatus, notifPermission, requestPermission } = useMarketNotifications();
 
   return (
-    <div className="flex min-h-dvh overflow-hidden bg-background">
+    <div className="flex min-h-dvh bg-background">
       <Sidebar className="w-64 hidden md:flex shrink-0" />
-      <div className="flex-1 flex flex-col min-h-dvh overflow-hidden">
+      <div className="flex-1 flex flex-col min-h-dvh">
         <header className="md:hidden flex h-14 items-center px-4 border-b bg-card">
           <div className="font-bold text-primary">IST</div>
         </header>
