@@ -26,9 +26,9 @@ A world-class Indian market (NSE/BSE) swing trading opportunity screener. Built 
 - **Signals**: High-probability swing trade signals with win rates, R:R ratios, targets and stop-losses
 - **Screener**: Custom screener with 6 built-in presets + Volume Flow VWAP filters (above VWAP, rising slope, buying flow)
 - **VWAP Scan Tab**: Full universe scan ranked by composite VWAP score — shows distance vs VWAP, ±1σ bands, slope, order flow bias, signal (BULLISH/NEUTRAL/BEARISH), and Pullback Alerts (amber badge for 0–2.5% above VWAP with buying flow)
-- **Stocks**: Universe table with live technical indicators — RSI, MACD, EMA status, volume ratio
-- **Stock Detail**: OHLCV candlestick chart + VWAP/AVWAP overlays, Order Flow (Volume Delta, Cumulative Delta, Volume Profile tabs), VWAP Analysis sidebar
-- **Stock News**: Symbol-specific news with relevance filtering — only shows articles actually about that stock (title/ticker/relatedTickers match), with sentiment scoring
+- **Stocks**: Universe table with live technical indicators — RSI, MACD, EMA status, volume ratio; Watch button on every row
+- **Stock Detail**: OHLCV candlestick chart + VWAP/AVWAP overlays, Order Flow tabs, VWAP Analysis sidebar, Position Sizer card (account size + risk % → shares/capital), Set Alert bell button (opens dialog to create price alert with ABOVE/BELOW condition)
+- **Stock News**: Symbol-specific news with relevance filtering; sentiment scoring; fixed duplicate key on tickers; summary line suppressed when it duplicates the title
 - **Watchlist**: Personal watchlist with P&L tracking
 - **Shoonya Live Feed**: Optional Finvasia/Shoonya API integration for real-time price data — configure via env secrets, shows pulsing LIVE badge and O/H/L on stock detail page
 - **Direct Order Placement**: BUY/SELL buttons on every stock detail page open an order dialog — live price, margin check, CNC/MIS/NRML product, LMT/MKT/SL order types; requires Shoonya connection

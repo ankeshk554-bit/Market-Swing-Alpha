@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { useListStocks } from "@workspace/api-client-react";
+import { useListStocks, useAddToWatchlist } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,7 +10,28 @@ import { Link } from "wouter";
 import { PriceChange } from "@/components/price-change";
 import { RsiBadge } from "@/components/rsi-badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Search, ChevronLeft, ChevronRight, X } from "lucide-react";
+import { Search, ChevronLeft, ChevronRight, X, Bookmark, BookmarkCheck } from "lucide-react";
+import { toast } from "sonner";
+
+function WatchButton({ symbol }: { symbol: string }) {
+  const [watched, setWatched] = useState(false);
+  const addMutation = useAddToWatchlist({
+    onSuccess: () => { setWatched(true); toast.success(`${symbol} added to watchlist`); },
+    onError: () => toast.error("Failed to add to watchlist"),
+  });
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className={`h-7 w-7 ${watched ? "text-primary" : "text-muted-foreground hover:text-primary"}`}
+      onClick={e => { e.preventDefault(); e.stopPropagation(); addMutation.mutate({ data: { symbol, exchange: "NSE" } }); }}
+      disabled={addMutation.isPending || watched}
+      title={watched ? "In watchlist" : "Add to watchlist"}
+    >
+      {watched ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
+    </Button>
+  );
+}
 
 export default function Stocks() {
   const [exchange, setExchange] = useState<any>("ALL");
@@ -111,6 +132,7 @@ export default function Stocks() {
                   <TableHead>RSI</TableHead>
                   <TableHead>MACD</TableHead>
                   <TableHead>Trend</TableHead>
+                  <TableHead className="w-10"></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -124,11 +146,12 @@ export default function Stocks() {
                       <TableCell><Skeleton className="h-5 w-12" /></TableCell>
                       <TableCell><Skeleton className="h-5 w-16" /></TableCell>
                       <TableCell><Skeleton className="h-5 w-20" /></TableCell>
+                      <TableCell><Skeleton className="h-5 w-7" /></TableCell>
                     </TableRow>
                   ))
                 ) : displayStocks.length === 0 && isSearching ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="text-center py-12 text-muted-foreground">
+                    <TableCell colSpan={8} className="text-center py-12 text-muted-foreground">
                       No stocks match "{search}"
                     </TableCell>
                   </TableRow>
@@ -170,6 +193,9 @@ export default function Stocks() {
                       ) : (
                         <span className="text-red-500 text-xs">Below EMA50</span>
                       )}
+                    </TableCell>
+                    <TableCell className="pr-4">
+                      <WatchButton symbol={stock.symbol} />
                     </TableCell>
                   </TableRow>
                 ))}

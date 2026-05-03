@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useCallback } from "react";
-import { useListScreenerPresets, useRunScreener, ScreenerCriteria } from "@workspace/api-client-react";
+import { useListScreenerPresets, useRunScreener, ScreenerCriteria, useAddToWatchlist } from "@workspace/api-client-react";
 import { useQuery } from "@tanstack/react-query";
 import { MarketRegimeBanner, useRegime } from "@/components/market-regime-banner";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
@@ -19,6 +19,7 @@ import {
   Play, Loader2, Filter, TrendingUp, TrendingDown, Minus,
   Activity, RefreshCw, ArrowUpDown, ArrowUp, ArrowDown, BarChart2,
   CheckCircle2, XCircle, MinusCircle, Info, ShieldCheck, Target,
+  Bookmark, BookmarkCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ScreenerChartPanel } from "@/components/screener-chart-panel";
@@ -75,6 +76,43 @@ function VwapSignalBadge({ signal }: { signal: string }) {
     <Badge variant={signal === "BULLISH" ? "default" : signal === "BEARISH" ? "destructive" : "secondary"} className="text-[10px]">
       {signal}
     </Badge>
+  );
+}
+
+function WatchButton({ symbol, exchange = "NSE" }: { symbol: string; exchange?: "NSE" | "BSE" }) {
+  const [added, setAdded] = useState(false);
+  const addMutation = useAddToWatchlist();
+
+  const handleClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (added || addMutation.isPending) return;
+    addMutation.mutate(
+      { data: { symbol, exchange } },
+      {
+        onSuccess: () => {
+          setAdded(true);
+          toast.success(`${symbol} added to watchlist`);
+        },
+        onError: () => toast.error(`Failed to add ${symbol}`),
+      }
+    );
+  };
+
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className={`h-6 px-2 text-[10px] gap-1 ${added ? "text-emerald-400 hover:text-emerald-400" : "text-muted-foreground hover:text-primary"}`}
+      onClick={handleClick}
+      disabled={addMutation.isPending}
+      title={added ? "In watchlist" : "Add to watchlist"}
+    >
+      {addMutation.isPending
+        ? <Loader2 className="h-3 w-3 animate-spin" />
+        : added
+        ? <BookmarkCheck className="h-3 w-3" />
+        : <Bookmark className="h-3 w-3" />}
+    </Button>
   );
 }
 
@@ -609,6 +647,7 @@ export default function Screener() {
                           <TableHead>Slope</TableHead>
                           <TableHead>Flow</TableHead>
                           <TableHead>Signal</TableHead>
+                        <TableHead></TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -648,6 +687,9 @@ export default function Screener() {
                                 {stock.signalType
                                   ? <span className={stock.signalType === "BULLISH" ? "text-green-500 text-xs font-bold" : "text-red-500 text-xs font-bold"}>{stock.signalType}</span>
                                   : "—"}
+                              </TableCell>
+                              <TableCell onClick={e => e.stopPropagation()}>
+                                <WatchButton symbol={stock.symbol} />
                               </TableCell>
                             </TableRow>
                           );
@@ -858,15 +900,18 @@ export default function Screener() {
                               <MTFDots entry={entry} />
                             </TableCell>
                             <TableCell onClick={e => e.stopPropagation()}>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-6 px-2 text-[10px] gap-1 text-muted-foreground hover:text-primary"
-                                onClick={() => openChart(entry.symbol, entry.name, entry.currentPrice)}
-                              >
-                                <BarChart2 className="h-3 w-3" />
-                                Chart
-                              </Button>
+                              <div className="flex items-center gap-0.5">
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-6 px-2 text-[10px] gap-1 text-muted-foreground hover:text-primary"
+                                  onClick={() => openChart(entry.symbol, entry.name, entry.currentPrice)}
+                                >
+                                  <BarChart2 className="h-3 w-3" />
+                                  Chart
+                                </Button>
+                                <WatchButton symbol={entry.symbol} exchange={entry.exchange === "BSE" ? "BSE" : "NSE"} />
+                              </div>
                             </TableCell>
                           </TableRow>
                         ))}

@@ -247,6 +247,14 @@ export default function Journal() {
                           <div className="text-xs space-y-0.5">
                             {e.targetPrice && <div className="text-emerald-400"><Target className="h-2.5 w-2.5 inline mr-0.5" />₹{e.targetPrice.toFixed(2)}</div>}
                             {e.stopLoss && <div className="text-rose-400">SL ₹{e.stopLoss.toFixed(2)}</div>}
+                            {e.targetPrice && e.stopLoss && (() => {
+                              const reward = Math.abs(e.targetPrice - e.entryPrice);
+                              const risk = Math.abs(e.entryPrice - e.stopLoss);
+                              const rr = risk > 0 ? reward / risk : null;
+                              return rr != null ? (
+                                <div className="text-muted-foreground/70 font-mono mt-0.5">R:R {rr.toFixed(1)}x</div>
+                              ) : null;
+                            })()}
                           </div>
                         ) : <span className="text-muted-foreground/40">—</span>}
                       </TableCell>
@@ -348,6 +356,27 @@ export default function Journal() {
               <Label className="text-xs">Stop Loss (₹)</Label>
               <Input className="h-9 font-mono" type="number" step="0.05" placeholder="Optional" value={form.stopLoss} onChange={e => setForm(p => ({ ...p, stopLoss: e.target.value }))} />
             </div>
+            {form.entryPrice && form.targetPrice && form.stopLoss && (() => {
+              const entry = parseFloat(form.entryPrice);
+              const target = parseFloat(form.targetPrice);
+              const sl = parseFloat(form.stopLoss);
+              if (!isNaN(entry) && !isNaN(target) && !isNaN(sl) && entry > 0) {
+                const reward = Math.abs(target - entry);
+                const risk = Math.abs(entry - sl);
+                const rr = risk > 0 ? reward / risk : null;
+                const isGoodRR = rr != null && rr >= 2;
+                return (
+                  <div className={`col-span-2 flex items-center justify-between rounded-md px-3 py-2 text-sm font-medium border ${isGoodRR ? "bg-emerald-950/30 border-emerald-500/30 text-emerald-400" : rr && rr >= 1 ? "bg-amber-950/30 border-amber-500/30 text-amber-400" : "bg-rose-950/20 border-rose-500/20 text-rose-400"}`}>
+                    <span>Risk:Reward</span>
+                    <span className="font-mono font-bold">
+                      {rr != null ? `1 : ${rr.toFixed(2)}` : "—"}
+                      {rr != null && <span className="ml-2 text-xs opacity-70">{isGoodRR ? "✓ Good setup" : rr >= 1 ? "⚠ Marginal" : "✗ Poor R:R"}</span>}
+                    </span>
+                  </div>
+                );
+              }
+              return null;
+            })()}
             <div className="space-y-1 col-span-2">
               <Label className="text-xs">Notes</Label>
               <Input className="h-9" placeholder="Optional notes..." value={form.notes} onChange={e => setForm(p => ({ ...p, notes: e.target.value }))} />

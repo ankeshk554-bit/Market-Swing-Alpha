@@ -14,8 +14,13 @@ import { RiskOverlay } from "@/components/risk-overlay";
 import {
   BookmarkPlus, Loader2, ArrowLeft, ExternalLink,
   Newspaper, Clock, Activity, BarChart3, TrendingUp, TrendingDown, Minus,
-  Wifi, WifiOff, Radio, ShoppingCart, Calculator, RefreshCw,
+  Wifi, WifiOff, Radio, ShoppingCart, Calculator, RefreshCw, Bell,
 } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Link } from "wouter";
 import {
@@ -718,10 +723,34 @@ export default function StockDetail() {
   const [showSR, setShowSR] = useState(true);
   const [orderOpen, setOrderOpen] = useState(false);
   const [orderSide, setOrderSide] = useState<"BUY" | "SELL">("BUY");
+  const [alertOpen, setAlertOpen] = useState(false);
+  const [alertPrice, setAlertPrice] = useState("");
+  const [alertCondition, setAlertCondition] = useState<"ABOVE" | "BELOW">("ABOVE");
+  const [posCalcAccount, setPosCalcAccount] = useState("1000000");
+  const [posCalcRisk, setPosCalcRisk] = useState("1");
   const tradingViewSymbol = useMemo(() => `NSE:${symbol}`, [symbol]);
 
   const { data, isLoading, isError } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol, retry: false } as any });
   const addToWatchlistMutation = useAddToWatchlist();
+
+  const createAlertMutation = useMutation({
+    mutationFn: async (body: { symbol: string; targetPrice: number; condition: "ABOVE" | "BELOW" }) => {
+      const r = await fetch(`${BASE}/api/alerts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? "Failed to create alert");
+      return d;
+    },
+    onSuccess: () => {
+      toast.success(`Alert set for ${symbol} at ₹${alertPrice}`);
+      setAlertOpen(false);
+      setAlertPrice("");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
 
   const { data: newsData, isLoading: newsLoading } = useQuery<NewsData>({
     queryKey: ["news-stock", symbol],
@@ -946,10 +975,26 @@ export default function StockDetail() {
                 SELL
               </Button>
             </div>
-            <Button onClick={handleAddToWatchlist} disabled={addToWatchlistMutation.isPending} variant="outline" size="sm" className="h-9">
-              {addToWatchlistMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <BookmarkPlus className="h-4 w-4 mr-2" />}
-              Watchlist
-            </Button>
+            <div className="flex gap-2">
+              <Button onClick={handleAddToWatchlist} disabled={addToWatchlistMutation.isPending} variant="outline" size="sm" className="h-9 flex-1">
+                {addToWatchlistMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <BookmarkPlus className="h-4 w-4 mr-2" />}
+                Watch
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-9 px-3"
+                title="Set price alert"
+                onClick={() => {
+                  const price = liveQuote?.lp ?? stock.currentPrice;
+                  setAlertPrice(price.toFixed(2));
+                  setAlertCondition("ABOVE");
+                  setAlertOpen(true);
+                }}
+              >
+                <Bell className="h-4 w-4" />
+              </Button>
+            </div>
           </div>
         </div>
       </div>
@@ -1291,6 +1336,86 @@ export default function StockDetail() {
             </CardContent>
           </Card>
 
+          {/* Position Size Calculator */}
+          {data && data.currentPrice != null && (() => {
+            const entry = liveQuote?.lp ?? data.currentPrice;
+            const sl = data.stopLoss;
+            const account = parseFloat(posCalcAccount) || 0;
+            const riskPct = parseFloat(posCalcRisk) || 1;
+            const riskAmt = account * (riskPct / 100);
+            const riskPerShare = sl && sl < entry ? entry - sl : null;
+            const shares = riskPerShare && riskPerShare > 0 ? Math.floor(riskAmt / riskPerShare) : null;
+            const capital = shares ? shares * entry : null;
+            const capPct = capital && account ? (capital / account) * 100 : null;
+            return (
+              <Card>
+                <CardHeader className="pb-2">
+                  <div className="flex items-center gap-2">
+                    <Calculator className="h-4 w-4 text-amber-400" />
+                    <span className="font-semibold text-base">Position Sizer</span>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="text-xs text-muted-foreground">Account (₹)</label>
+                      <Input
+                        className="h-8 text-xs font-mono"
+                        type="number"
+                        value={posCalcAccount}
+                        onChange={e => setPosCalcAccount(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs text-muted-foreground">Risk %</label>
+                      <Input
+                        className="h-8 text-xs font-mono"
+                        type="number"
+                        step="0.25"
+                        min="0.1"
+                        max="5"
+                        value={posCalcRisk}
+                        onChange={e => setPosCalcRisk(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Entry</span>
+                      <span className="font-mono">₹{entry.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Stop Loss</span>
+                      <span className="font-mono text-rose-400">{sl ? `₹${sl.toFixed(2)}` : "—"}</span>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Risk per share</span>
+                      <span className="font-mono">{riskPerShare ? `₹${riskPerShare.toFixed(2)}` : "—"}</span>
+                    </div>
+                    <div className="flex justify-between items-center border-t pt-1.5 mt-1">
+                      <span className="text-muted-foreground">Max risk (₹)</span>
+                      <span className="font-mono text-rose-400">₹{riskAmt.toLocaleString("en-IN", { maximumFractionDigits: 0 })}</span>
+                    </div>
+                  </div>
+                  {shares != null ? (
+                    <div className={`rounded-md p-2.5 text-center space-y-0.5 ${(capPct ?? 0) > 30 ? "bg-amber-950/30 border border-amber-500/20" : "bg-emerald-950/30 border border-emerald-500/20"}`}>
+                      <div className="text-2xl font-bold font-mono text-primary">{shares.toLocaleString("en-IN")}</div>
+                      <div className="text-xs text-muted-foreground">shares</div>
+                      <div className="text-xs font-mono">
+                        Capital: ₹{capital!.toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+                        <span className={`ml-1 ${(capPct ?? 0) > 30 ? "text-amber-400" : "text-muted-foreground"}`}>({capPct?.toFixed(1)}%)</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-muted-foreground text-center py-1">
+                      {sl ? "Stop loss must be below entry price" : "No stop loss set for this stock"}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          })()}
+
           {/* VWAP Analysis */}
           <Card>
             <CardHeader className="pb-2">
@@ -1470,6 +1595,59 @@ export default function StockDetail() {
         suggestedStop={data.stopLoss ?? undefined}
         defaultSide={orderSide}
       />
+
+      <Dialog open={alertOpen} onOpenChange={setAlertOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bell className="h-4 w-4 text-primary" />
+              Set Price Alert — {stock.symbol}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label>Condition</Label>
+              <Select value={alertCondition} onValueChange={v => setAlertCondition(v as "ABOVE" | "BELOW")}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ABOVE">Price rises above</SelectItem>
+                  <SelectItem value="BELOW">Price falls below</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Target Price (₹)</Label>
+              <Input
+                type="number"
+                step="0.05"
+                value={alertPrice}
+                onChange={e => setAlertPrice(e.target.value)}
+                placeholder="Enter price…"
+                className="font-mono"
+              />
+              <p className="text-xs text-muted-foreground">
+                Current: ₹{(liveQuote?.lp ?? stock.currentPrice).toFixed(2)}
+              </p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAlertOpen(false)}>Cancel</Button>
+            <Button
+              onClick={() => {
+                const price = parseFloat(alertPrice);
+                if (!price || isNaN(price)) return toast.error("Enter a valid price");
+                createAlertMutation.mutate({ symbol: stock.symbol, targetPrice: price, condition: alertCondition });
+              }}
+              disabled={createAlertMutation.isPending}
+            >
+              {createAlertMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Bell className="h-4 w-4 mr-2" />}
+              Set Alert
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -110,17 +110,19 @@ function ArticleCard({ article }: { article: Article }) {
           <p className="text-sm font-medium leading-snug group-hover:text-primary transition-colors line-clamp-2">
             {article.title}
           </p>
-          <p className="mt-1 text-xs text-muted-foreground line-clamp-2">
-            {article.summary ?? article.title}
-          </p>
+          {article.summary && article.summary.trim() !== article.title.trim() && (
+            <p className="mt-1 text-xs text-muted-foreground line-clamp-2">
+              {article.summary}
+            </p>
+          )}
           <div className="flex items-center gap-2 mt-1.5 flex-wrap">
             <span className="text-xs text-muted-foreground">{article.publisher}</span>
             <span className="text-muted-foreground/40 text-xs">·</span>
             <span className="text-xs text-muted-foreground flex items-center gap-0.5">
               <Clock className="h-3 w-3" />{timeAgo(article.publishedAt)}
             </span>
-            {article.relatedTickers.slice(0, 3).map(t => (
-              <Badge key={t} variant="outline" className="text-xs py-0 h-4 px-1">{t}</Badge>
+            {article.relatedTickers.slice(0, 3).map((t, i) => (
+              <Badge key={`${t}-${i}`} variant="outline" className="text-xs py-0 h-4 px-1">{t}</Badge>
             ))}
           </div>
           {(s.matchedBullish.length > 0 || s.matchedBearish.length > 0) && (

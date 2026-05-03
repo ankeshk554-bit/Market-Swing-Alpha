@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { useListSignals } from "@workspace/api-client-react";
+import { useListSignals, useAddToWatchlist } from "@workspace/api-client-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
@@ -9,12 +9,36 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Link } from "wouter";
 import { RsiBadge } from "@/components/rsi-badge";
 import { SignalStrengthBadge } from "@/components/signal-strength-badge";
-import { Target, ShieldAlert, ArrowRight } from "lucide-react";
+import { Target, ShieldAlert, ArrowRight, Bookmark, BookmarkCheck, Loader2 } from "lucide-react";
 import type { ListSignalsType } from "@workspace/api-client-react/src/generated/api.schemas";
 import { MarketRegimeBanner, useRegime } from "@/components/market-regime-banner";
 import { BreakoutScanner } from "@/components/breakout-scanner";
 import { RsiDivergenceScanner } from "@/components/rsi-divergence-scanner";
 import { VolumeClimaxScanner } from "@/components/volume-climax-scanner";
+import { toast } from "sonner";
+
+function SignalWatchButton({ symbol }: { symbol: string }) {
+  const [added, setAdded] = useState(false);
+  const mut = useAddToWatchlist();
+  return (
+    <Button
+      size="sm"
+      variant={added ? "secondary" : "outline"}
+      className={`h-7 px-2.5 gap-1.5 text-xs ${added ? "text-emerald-400 border-emerald-500/40" : ""}`}
+      disabled={mut.isPending}
+      onClick={() => {
+        if (added) return;
+        mut.mutate({ data: { symbol } }, {
+          onSuccess: () => { setAdded(true); toast.success(`${symbol} added to watchlist`); },
+          onError: () => toast.error(`Failed to add ${symbol}`),
+        });
+      }}
+    >
+      {mut.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : added ? <BookmarkCheck className="h-3 w-3" /> : <Bookmark className="h-3 w-3" />}
+      {added ? "Watching" : "Watch"}
+    </Button>
+  );
+}
 
 export default function Signals() {
   const [type, setType] = useState<ListSignalsType>("ALL");
@@ -181,9 +205,12 @@ export default function Signals() {
                   {signal.setupDescription}
                 </div>
               </CardContent>
-              <CardFooter className="pt-0 border-t mt-auto p-4 flex justify-between items-center">
-                <div className="text-xs text-muted-foreground font-mono">
-                  R:R = 1:{signal.riskRewardRatio.toFixed(1)}
+              <CardFooter className="pt-0 border-t mt-auto p-4 flex justify-between items-center gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="text-xs text-muted-foreground font-mono">
+                    R:R 1:{signal.riskRewardRatio.toFixed(1)}
+                  </div>
+                  <SignalWatchButton symbol={signal.symbol} />
                 </div>
                 <Button variant="ghost" size="sm" asChild>
                   <Link href={`/stocks/${signal.symbol}`}>
