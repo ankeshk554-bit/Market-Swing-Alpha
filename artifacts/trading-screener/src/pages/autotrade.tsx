@@ -919,9 +919,37 @@ function AddRuleDialog({ open, onClose, onSave }: {
   onSave: (rule: Omit<AutoTradeRule, "id" | "tradesTodayCount" | "lastTriggeredAt" | "createdAt">) => void;
 }) {
   const [form, setForm] = useState(DEFAULT_FORM);
+  const [riskAmount, setRiskAmount] = useState("");
   function set<K extends keyof typeof DEFAULT_FORM>(k: K, v: typeof DEFAULT_FORM[K]) {
     setForm(f => ({ ...f, [k]: v }));
   }
+
+  const sym = form.symbol.trim().toUpperCase();
+  const quoteQuery = useQuery<{ symbol: string; price: number; date: string }>({
+    queryKey: ["autotrade-quote", sym],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/autotrade/quote?symbol=${encodeURIComponent(sym)}`);
+      if (!r.ok) throw new Error("No price data");
+      return r.json();
+    },
+    enabled: sym.length >= 2 && open,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  const currentPrice = quoteQuery.data?.price ?? null;
+  const slPct = parseFloat(form.stopLossPct);
+  const riskRs = parseFloat(riskAmount);
+  const calcQty =
+    currentPrice && !isNaN(slPct) && slPct > 0 && !isNaN(riskRs) && riskRs > 0
+      ? Math.max(1, Math.floor(riskRs / (currentPrice * slPct / 100)))
+      : null;
+
+  const showSizer =
+    form.actionType === "BUY" &&
+    form.quantityMode === "fixed" &&
+    sym.length >= 2 &&
+    form.stopLossPct !== "";
 
   function handleSave() {
     if (!form.name.trim()) { toast.error("Rule name is required"); return; }
@@ -1054,10 +1082,65 @@ function AddRuleDialog({ open, onClose, onSave }: {
                     </Select>
                   </div>
                   {form.quantityMode === "fixed" ? (
-                    <div className="flex items-center justify-between">
-                      <Label className="text-xs text-muted-foreground">Shares to buy</Label>
-                      <Input value={form.quantity} onChange={e => set("quantity", e.target.value)} className="w-28 h-7 text-xs text-right" type="number" min="1" />
-                    </div>
+                    <>
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs text-muted-foreground">Shares to buy</Label>
+                        <Input value={form.quantity} onChange={e => set("quantity", e.target.value)} className="w-28 h-7 text-xs text-right" type="number" min="1" />
+                      </div>
+                      {showSizer && (
+                        <div className="rounded-lg border border-blue-500/20 bg-blue-950/10 p-2.5 space-y-2">
+                          <p className="text-[10px] font-semibold text-blue-300/80 uppercase tracking-wide">Position Sizing Calculator</p>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex-1">
+                              <p className="text-[10px] text-muted-foreground mb-0.5">Current price</p>
+                              <p className="text-xs font-mono font-semibold">
+                                {quoteQuery.isLoading
+                                  ? <span className="text-muted-foreground/60 animate-pulse">fetching…</span>
+                                  : currentPrice
+                                    ? <>₹{currentPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</>
+                                    : <span className="text-muted-foreground/60">—</span>
+                                }
+                              </p>
+                            </div>
+                            <div className="flex-1">
+                              <p className="text-[10px] text-muted-foreground mb-0.5">Risk per trade (₹)</p>
+                              <Input
+                                placeholder="e.g. 500"
+                                value={riskAmount}
+                                onChange={e => setRiskAmount(e.target.value)}
+                                className="h-7 text-xs text-right w-full"
+                                type="number"
+                                min="1"
+                              />
+                            </div>
+                          </div>
+                          {calcQty !== null && currentPrice && (
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-blue-500/10">
+                              <div>
+                                <p className="text-[10px] text-muted-foreground">Suggested qty</p>
+                                <p className="text-sm font-bold text-blue-300">
+                                  {calcQty} <span className="text-[10px] font-normal text-muted-foreground">shares</span>
+                                </p>
+                                <p className="text-[10px] text-muted-foreground/70 font-mono">
+                                  ₹{(calcQty * currentPrice).toLocaleString("en-IN", { maximumFractionDigits: 0 })} invested · ₹{riskAmount} max loss
+                                </p>
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-xs border-blue-500/40 text-blue-300 hover:bg-blue-950/40"
+                                onClick={() => set("quantity", String(calcQty))}
+                              >
+                                Apply
+                              </Button>
+                            </div>
+                          )}
+                          {!calcQty && riskAmount && currentPrice && (
+                            <p className="text-[10px] text-muted-foreground/60">Enter a risk amount above to calculate qty</p>
+                          )}
+                        </div>
+                      )}
+                    </>
                   ) : (
                     <div className="flex items-center justify-between">
                       <Label className="text-xs text-muted-foreground">% of available capital</Label>

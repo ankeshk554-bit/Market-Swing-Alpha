@@ -601,4 +601,19 @@ router.get("/autotrade/export-csv", async (req, res) => {
   }
 });
 
+// GET /api/autotrade/quote?symbol=RELIANCE — latest close price for position sizing
+router.get("/autotrade/quote", async (req, res) => {
+  const parsed = z.string().min(1).safeParse(req.query.symbol);
+  if (!parsed.success) { res.status(400).json({ error: "symbol required" }); return; }
+  try {
+    const bars = await fetchHistoricalBars(`${parsed.data}.NS`, "1mo");
+    if (!bars.length) { res.status(404).json({ error: "No price data found" }); return; }
+    const latest = bars[bars.length - 1];
+    res.json({ symbol: parsed.data, price: latest.close, date: latest.date });
+  } catch (err: any) {
+    logger.error({ err, symbol: parsed.data }, "autotrade/quote error");
+    res.status(500).json({ error: err.message });
+  }
+});
+
 export default router;
