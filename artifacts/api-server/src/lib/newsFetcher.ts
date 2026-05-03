@@ -10,6 +10,7 @@ export interface NewsArticle {
   title: string;
   publisher: string;
   link: string;
+  summary?: string;
   publishedAt: string;   // ISO string
   relatedTickers: string[];
   sentiment: {
@@ -109,6 +110,7 @@ export async function fetchNewsForSymbol(nseSymbol: string, limit = 15): Promise
         title: item.title ?? "Untitled",
         publisher: item.publisher ?? "Unknown",
         link: item.link ?? "#",
+        summary: item.summary ?? item.content ?? item.description ?? undefined,
         publishedAt,
         relatedTickers: (item.relatedTickers ?? []).map((t: string) => t.replace(".NS", "").replace(".BO", "")),
         sentiment,
@@ -133,8 +135,19 @@ export async function fetchMarketNews(limit = 30): Promise<NewsArticle[]> {
     return cached.articles;
   }
 
-  // Fetch news for a mix of large-caps and market indices
-  const queries = ["NIFTY 50", "SENSEX", "NSE India", "BSE India", "Indian stock market"];
+  // Fetch news for a mix of Indian market indices and reputable sources
+  const queries = [
+    "NIFTY 50",
+    "SENSEX",
+    "NSE India",
+    "BSE India",
+    "Indian stock market",
+    "Business Standard markets",
+    "Economic Times markets",
+    "Moneycontrol markets",
+    "LiveMint markets",
+    "The Hindu business",
+  ];
   const seen = new Set<string>();
   const all: NewsArticle[] = [];
 
@@ -164,6 +177,7 @@ export async function fetchMarketNews(limit = 30): Promise<NewsArticle[]> {
           title: item.title ?? "Untitled",
           publisher: item.publisher ?? "Unknown",
           link: item.link ?? "#",
+          summary: item.summary ?? item.content ?? item.description ?? undefined,
           publishedAt,
           relatedTickers: (item.relatedTickers ?? []).map((t: string) => t.replace(".NS", "").replace(".BO", "")),
           sentiment,

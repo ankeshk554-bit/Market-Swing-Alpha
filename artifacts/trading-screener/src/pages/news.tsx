@@ -27,6 +27,7 @@ interface Article {
   uuid: string; title: string; publisher: string;
   link: string; publishedAt: string;
   relatedTickers: string[]; sentiment: Sentiment;
+  summary?: string;
 }
 interface Aggregate {
   overall: number; label: "BULLISH" | "BEARISH" | "NEUTRAL";
@@ -108,6 +109,9 @@ function ArticleCard({ article }: { article: Article }) {
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium leading-snug group-hover:text-primary transition-colors line-clamp-2">
             {article.title}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground line-clamp-2">
+            {article.summary ?? article.title}
           </p>
           <div className="flex items-center gap-2 mt-1.5 flex-wrap">
             <span className="text-xs text-muted-foreground">{article.publisher}</span>
