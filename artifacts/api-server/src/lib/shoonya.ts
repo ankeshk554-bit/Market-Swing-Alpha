@@ -70,9 +70,14 @@ async function sPost(endpoint: string, data: Record<string, unknown>, jKey?: str
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(12_000),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new Error(`BROKER_SERVER_DOWN:${res.status}`);
+    }
+    throw new Error(`HTTP ${res.status}`);
+  }
   return res.json();
 }
 
@@ -206,33 +211,54 @@ export async function shoonyaLogin(): Promise<{ ok: boolean; error?: string }> {
     return { ok: false, error: state.error };
   }
 
-  try {
-    const pwdHash = crypto.createHash("sha256").update(pwd).digest("hex");
-    const akHash  = crypto.createHash("sha256").update(`${uid}|${ak}`).digest("hex");
-    const totp    = generateTOTP(totpKey);
+  // Attempt login with up to 2 retries for transient server errors
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const pwdHash = crypto.createHash("sha256").update(pwd).digest("hex");
+      const akHash  = crypto.createHash("sha256").update(`${uid}|${ak}`).digest("hex");
+      const totp    = generateTOTP(totpKey);
 
-    const resp = await sPost("QuickAuth", {
-      apkversion: "js:1.0.0", uid, pwd: pwdHash,
-      factor2: totp, vc, appkey: akHash, imei: "mac", source: "API",
-    });
+      const resp = await sPost("QuickAuth", {
+        apkversion: "js:1.0.0", uid, pwd: pwdHash,
+        factor2: totp, vc, appkey: akHash, imei: "mac", source: "API",
+      });
 
-    if (resp.stat !== "Ok") {
-      state.error = resp.emsg ?? "login_failed";
+      if (resp.stat !== "Ok") {
+        state.error = resp.emsg ?? "login_failed";
+        return { ok: false, error: state.error };
+      }
+
+      state.userId = uid;
+      state.susertoken = resp.susertoken;
+      state.connectedAt = Date.now();
+      state.error = null;
+      logger.info({ uid }, "Shoonya login OK");
+      connectWs();
+      return { ok: true };
+    } catch (err: any) {
+      const msg: string = err?.message ?? "login_error";
+      const isBrokerDown = msg.startsWith("BROKER_SERVER_DOWN:");
+      if (isBrokerDown && attempt < 2) {
+        // Wait 1.5 s and retry once
+        await new Promise(r => setTimeout(r, 1500));
+        continue;
+      }
+      // Map internal error codes to human-readable strings
+      let displayError: string;
+      if (isBrokerDown) {
+        const code = msg.split(":")[1] ?? "502";
+        displayError = `broker_server_down_${code}`;
+      } else if (msg.includes("timeout") || msg.includes("abort") || msg.includes("ETIMEDOUT")) {
+        displayError = "broker_timeout";
+      } else {
+        displayError = msg;
+      }
+      state.error = displayError;
+      logger.warn({ err, attempt }, "Shoonya login failed");
       return { ok: false, error: state.error };
     }
-
-    state.userId = uid;
-    state.susertoken = resp.susertoken;
-    state.connectedAt = Date.now();
-    state.error = null;
-    logger.info({ uid }, "Shoonya login OK");
-    connectWs();
-    return { ok: true };
-  } catch (err: any) {
-    state.error = err?.message ?? "login_error";
-    logger.warn({ err }, "Shoonya login failed");
-    return { ok: false, error: state.error };
   }
+  return { ok: false, error: state.error ?? "login_error" };
 }
 
 export async function getRestQuote(nseSymbol: string): Promise<ShoonyaQuote | null> {

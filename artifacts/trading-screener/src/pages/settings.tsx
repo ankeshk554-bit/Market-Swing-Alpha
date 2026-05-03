@@ -8,8 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import {
   CheckCircle2, XCircle, Loader2, Eye, EyeOff, Wifi, WifiOff, RefreshCw, Settings2,
-  KeyRound, ShieldCheck, AlertTriangle,
+  KeyRound, ShieldCheck, AlertTriangle, ServerCrash, Clock, RotateCcw,
 } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { toast } from "sonner";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -36,6 +37,44 @@ interface SaveResponse {
   ok: boolean;
   message: string;
   status: ShoonyaStatus;
+}
+
+// ─── Error classifier ─────────────────────────────────────────────────────────
+
+function classifyError(err: string | null): {
+  kind: "broker_down" | "timeout" | "bad_creds" | "missing" | "other" | null;
+  title: string;
+  detail: string;
+} {
+  if (!err) return { kind: null, title: "", detail: "" };
+  if (err.startsWith("broker_server_down")) {
+    const code = err.split("_").pop() ?? "502";
+    return {
+      kind: "broker_down",
+      title: `Shoonya API server is unavailable (HTTP ${code})`,
+      detail:
+        "This is a problem on Shoonya's end — not your credentials. It typically happens when markets are closed (weekends / holidays), when the API is under maintenance, or during peak login times just before market open (9:00–9:15 AM IST). Your saved credentials are correct. Try reconnecting after market hours or retry closer to 9:15 AM IST on a trading day.",
+    };
+  }
+  if (err === "broker_timeout") {
+    return {
+      kind: "timeout",
+      title: "Connection timed out",
+      detail:
+        "The request to Shoonya's API timed out after 12 seconds. This can happen during heavy server load around market open. Try again in a few minutes.",
+    };
+  }
+  if (err === "credentials_missing") {
+    return { kind: "missing", title: "Credentials not configured", detail: "Enter all 5 fields below and click Save & Connect." };
+  }
+  if (err.toLowerCase().includes("invalid") || err.toLowerCase().includes("wrong") || err.toLowerCase().includes("incorrect")) {
+    return {
+      kind: "bad_creds",
+      title: "Invalid credentials",
+      detail: "One or more credentials are incorrect. Double-check your User ID, Password, Vendor Code, App Key, and TOTP Secret.",
+    };
+  }
+  return { kind: "other", title: "Login failed", detail: err };
 }
 
 const FIELDS = [
@@ -102,6 +141,24 @@ export default function Settings() {
     },
   });
 
+  const retry = useMutation<{ ok: boolean; error?: string }, Error>({
+    mutationFn: async () => {
+      const r = await fetch(`${BASE}/api/live/connect`, { method: "POST" });
+      if (!r.ok) throw new Error("Request failed");
+      return r.json();
+    },
+    onSuccess: (result) => {
+      if (result.ok) {
+        toast.success("Connected to Shoonya!");
+      } else {
+        toast.error("Retry failed — broker may still be down");
+      }
+      qc.invalidateQueries({ queryKey: ["settings-shoonya"] });
+      qc.invalidateQueries({ queryKey: ["shoonya-status"] });
+    },
+    onError: () => toast.error("Retry request failed"),
+  });
+
   const save = useMutation<SaveResponse, Error, Record<string, string>>({
     mutationFn: async (body) => {
       const r = await fetch(`${BASE}/api/settings/shoonya`, {
@@ -144,6 +201,7 @@ export default function Settings() {
   const status = data?.status;
   const config = data?.config ?? {};
   const allConfigured = FIELDS.every(f => config[f.key]?.source !== "none");
+  const errInfo = classifyError(status?.error ?? null);
 
   return (
     <div className="p-6 max-w-2xl mx-auto space-y-6">
@@ -158,14 +216,20 @@ export default function Settings() {
 
       {/* Connection status card */}
       <Card className={`border ${
-        status?.connected ? "border-emerald-500/30 bg-emerald-950/20"
-        : allConfigured ? "border-amber-500/30 bg-amber-950/20"
-        : "border-border"
+        status?.connected           ? "border-emerald-500/30 bg-emerald-950/20"
+        : errInfo.kind === "broker_down" || errInfo.kind === "timeout"
+                                    ? "border-amber-500/30 bg-amber-950/20"
+        : allConfigured             ? "border-amber-500/30 bg-amber-950/20"
+        :                             "border-border"
       }`}>
         <CardHeader className="pb-3">
           <CardTitle className="text-sm flex items-center gap-2">
             {status?.connected
               ? <><Wifi className="h-4 w-4 text-emerald-400" /><span className="text-emerald-300">Connected to Shoonya</span></>
+              : errInfo.kind === "broker_down"
+              ? <><ServerCrash className="h-4 w-4 text-amber-400" /><span className="text-amber-300">Shoonya API server down</span></>
+              : errInfo.kind === "timeout"
+              ? <><Clock className="h-4 w-4 text-amber-400" /><span className="text-amber-300">Connection timed out</span></>
               : allConfigured
               ? <><WifiOff className="h-4 w-4 text-amber-400" /><span className="text-amber-300">Configured — not connected</span></>
               : <><WifiOff className="h-4 w-4 text-muted-foreground" /><span className="text-muted-foreground">Not configured</span></>
@@ -180,9 +244,9 @@ export default function Settings() {
             </Button>
           </CardTitle>
         </CardHeader>
-        <CardContent className="pt-0 space-y-1.5">
+        <CardContent className="pt-0 space-y-3">
           {status?.connected && (
-            <>
+            <div className="space-y-1.5">
               <p className="text-xs text-muted-foreground">
                 Logged in as <span className="font-mono text-foreground">{status.userId}</span>
               </p>
@@ -198,14 +262,52 @@ export default function Settings() {
                   : <span className="text-amber-400 flex items-center gap-1"><AlertTriangle className="h-3 w-3" />Not ready</span>
                 }
               </div>
-            </>
+            </div>
           )}
-          {!status?.connected && status?.error && (
+
+          {/* Structured error for broker_down / timeout */}
+          {!status?.connected && (errInfo.kind === "broker_down" || errInfo.kind === "timeout") && (
+            <div className="space-y-3">
+              <Alert className="border-amber-500/30 bg-amber-500/10">
+                <ServerCrash className="h-4 w-4 text-amber-400" />
+                <AlertTitle className="text-amber-300 text-sm">{errInfo.title}</AlertTitle>
+                <AlertDescription className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                  {errInfo.detail}
+                </AlertDescription>
+              </Alert>
+              {allConfigured && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-2 border-amber-500/40 text-amber-300 hover:bg-amber-500/10"
+                  onClick={() => retry.mutate()}
+                  disabled={retry.isPending}
+                >
+                  {retry.isPending
+                    ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Retrying…</>
+                    : <><RotateCcw className="h-3.5 w-3.5" /> Retry Connection</>
+                  }
+                </Button>
+              )}
+            </div>
+          )}
+
+          {/* Bad credentials */}
+          {!status?.connected && errInfo.kind === "bad_creds" && (
+            <Alert variant="destructive" className="border-rose-500/30">
+              <XCircle className="h-4 w-4" />
+              <AlertTitle className="text-sm">{errInfo.title}</AlertTitle>
+              <AlertDescription className="text-xs mt-1">{errInfo.detail}</AlertDescription>
+            </Alert>
+          )}
+
+          {/* Other errors */}
+          {!status?.connected && errInfo.kind === "other" && (
             <p className="text-xs text-rose-400 flex items-center gap-1.5">
-              <XCircle className="h-3 w-3 shrink-0" />
-              {status.error === "credentials_missing" ? "Credentials not configured" : status.error}
+              <XCircle className="h-3 w-3 shrink-0" />{errInfo.detail}
             </p>
           )}
+
           {!status?.connected && !status?.error && !allConfigured && (
             <p className="text-xs text-muted-foreground">
               Enter your credentials below to enable live data, positions, and order placement.
