@@ -22,7 +22,7 @@ import {
 import { useNotificationPermission } from "@/hooks/use-notification-permission";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
-  ReferenceLine, Cell, AreaChart, Area,
+  ReferenceLine, Cell, AreaChart, Area, ComposedChart, Line,
 } from "recharts";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -925,6 +925,12 @@ interface BacktestResult {
   takeProfitCount: number;
   timeExitCount: number;
   trades: BacktestTrade[];
+  monteCarlo: {
+    iterations: number;
+    bands: Array<{ step: number; p5: number; p25: number; p50: number; p75: number; p95: number }>;
+    finalP5: number; finalP25: number; finalP50: number; finalP75: number; finalP95: number;
+    ruinPct: number;
+  } | null;
 }
 interface CompareRuleResult extends Omit<BacktestResult, "symbol" | "lookbackDays" | "maxHoldingDays"> {
   rank: number;
@@ -1368,6 +1374,156 @@ function BacktestPanel({ rules }: { rules: AutoTradeRule[] }) {
                               />
                             </AreaChart>
                           </ResponsiveContainer>
+                        </div>
+                      );
+                    })()}
+
+                    {/* ── Monte Carlo Fan Chart ── */}
+                    {result.monteCarlo && (() => {
+                      const mc = result.monteCarlo;
+
+                      // Build actual cumulative curve aligned to MC steps
+                      let cum = 0;
+                      const actualByStep: number[] = result.trades.map(t => {
+                        cum = parseFloat((cum + t.pnlPct).toFixed(2));
+                        return cum;
+                      });
+
+                      // Merge MC bands + actual into one data array (step 0 = Start)
+                      const mcData = [
+                        { label: "Start", p5: 0, p25: 0, p50: 0, p75: 0, p95: 0, actual: 0 },
+                        ...mc.bands.map((b, i) => ({
+                          label: `T${b.step}`,
+                          p5:  b.p5,
+                          p25: b.p25,
+                          p50: b.p50,
+                          p75: b.p75,
+                          p95: b.p95,
+                          actual: actualByStep[i] ?? null,
+                        })),
+                      ];
+
+                      const allVals = mc.bands.flatMap(b => [b.p5, b.p95]);
+                      const yMin = Math.min(0, ...allVals);
+                      const yMax = Math.max(0, ...allVals);
+                      const yPad = Math.max((yMax - yMin) * 0.1, 1);
+
+                      const ruinColor = mc.ruinPct >= 30 ? "text-rose-400"
+                                      : mc.ruinPct >= 10 ? "text-amber-400"
+                                      :                    "text-emerald-400";
+
+                      const p50color = mc.finalP50 >= 0 ? "#a78bfa" : "#f87171";
+
+                      return (
+                        <div className="rounded-lg border bg-card/50 p-3 space-y-2">
+                          {/* Header */}
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="flex items-center gap-1.5">
+                                <p className="text-[10px] text-muted-foreground font-medium">Monte Carlo Simulation</p>
+                                <span className="rounded-full bg-violet-950/60 border border-violet-700/30 px-1.5 text-[8px] text-violet-300">
+                                  {mc.iterations} iterations
+                                </span>
+                              </div>
+                              <p className="text-[9px] text-muted-foreground/50 mt-0.5">
+                                Trade order shuffled randomly — shows the range of outcomes if luck were different
+                              </p>
+                            </div>
+                            <span className={`text-[10px] font-bold ${ruinColor} shrink-0`}>
+                              Ruin: {mc.ruinPct}%
+                            </span>
+                          </div>
+
+                          {/* Fan chart */}
+                          <ResponsiveContainer width="100%" height={150}>
+                            <ComposedChart data={mcData} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
+                              <defs>
+                                {/* Outer band gradient p5→p95 */}
+                                <linearGradient id="mc-outer" x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="0%"   stopColor="#7c3aed" stopOpacity={0.12} />
+                                  <stop offset="100%" stopColor="#7c3aed" stopOpacity={0.04} />
+                                </linearGradient>
+                                {/* Inner band gradient p25→p75 */}
+                                <linearGradient id="mc-inner" x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="0%"   stopColor="#7c3aed" stopOpacity={0.25} />
+                                  <stop offset="100%" stopColor="#7c3aed" stopOpacity={0.10} />
+                                </linearGradient>
+                              </defs>
+                              <XAxis
+                                dataKey="label"
+                                tick={{ fontSize: 8, fill: "#6b7280" }}
+                                tickLine={false} axisLine={false}
+                                interval="preserveStartEnd"
+                              />
+                              <YAxis
+                                domain={[yMin - yPad, yMax + yPad]}
+                                tick={{ fontSize: 9, fill: "#6b7280" }}
+                                tickLine={false} axisLine={false}
+                                tickFormatter={v => `${v > 0 ? "+" : ""}${v.toFixed(1)}%`}
+                                width={44}
+                              />
+                              <Tooltip
+                                contentStyle={{ background: "#0f172a", border: "1px solid #1e293b", borderRadius: 6, fontSize: 10 }}
+                                labelStyle={{ color: "#94a3b8", fontSize: 9 }}
+                                formatter={(value: number, name: string) => {
+                                  const labels: Record<string, string> = {
+                                    p5: "P5 (worst 5%)", p25: "P25", p50: "Median (P50)",
+                                    p75: "P75", p95: "P95 (best 5%)", actual: "Actual path",
+                                  };
+                                  return [`${value > 0 ? "+" : ""}${value.toFixed(2)}%`, labels[name] ?? name];
+                                }}
+                              />
+                              <ReferenceLine y={0} stroke="#374151" strokeDasharray="3 3" />
+
+                              {/* Outer band: faint fill up to p95, erase below p5 */}
+                              <Area type="monotone" dataKey="p95" fill="url(#mc-outer)" stroke="#7c3aed" strokeWidth={0.5} strokeOpacity={0.3} dot={false} isAnimationActive={false} />
+                              <Area type="monotone" dataKey="p5"  fill="#0c1628"         stroke="#7c3aed" strokeWidth={0.5} strokeOpacity={0.3} dot={false} isAnimationActive={false} />
+
+                              {/* Inner band: stronger fill up to p75, erase below p25 */}
+                              <Area type="monotone" dataKey="p75" fill="url(#mc-inner)" stroke="#8b5cf6" strokeWidth={0.7} strokeOpacity={0.5} dot={false} isAnimationActive={false} />
+                              <Area type="monotone" dataKey="p25" fill="#0c1628"        stroke="#8b5cf6" strokeWidth={0.7} strokeOpacity={0.5} dot={false} isAnimationActive={false} />
+
+                              {/* Median (p50) — violet dashed */}
+                              <Line type="monotone" dataKey="p50" stroke={p50color} strokeWidth={1.5} strokeDasharray="5 3" dot={false} isAnimationActive={false} />
+
+                              {/* Actual equity curve — bright white/cyan on top */}
+                              <Line type="monotone" dataKey="actual" stroke="#22d3ee" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                            </ComposedChart>
+                          </ResponsiveContainer>
+
+                          {/* Legend */}
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[9px] text-muted-foreground px-1">
+                            <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-cyan-400 rounded" /> Actual path</span>
+                            <span className="flex items-center gap-1"><span className="inline-block w-3 h-0.5 bg-violet-400 rounded" style={{ backgroundImage: "repeating-linear-gradient(90deg,#a78bfa 0,#a78bfa 4px,transparent 4px,transparent 7px)" }} /> Median (P50)</span>
+                            <span className="flex items-center gap-1"><span className="inline-block w-3 h-2 rounded opacity-50" style={{ background: "rgba(124,58,237,0.25)" }} /> P25–P75 band</span>
+                            <span className="flex items-center gap-1"><span className="inline-block w-3 h-2 rounded opacity-30" style={{ background: "rgba(124,58,237,0.12)" }} /> P5–P95 band</span>
+                          </div>
+
+                          {/* Final distribution stats */}
+                          <div className="grid grid-cols-5 gap-1 pt-1 border-t border-border/50">
+                            {[
+                              { label: "P5", val: mc.finalP5,  sub: "worst 5%" },
+                              { label: "P25", val: mc.finalP25, sub: "25th pct" },
+                              { label: "P50", val: mc.finalP50, sub: "median" },
+                              { label: "P75", val: mc.finalP75, sub: "75th pct" },
+                              { label: "P95", val: mc.finalP95, sub: "best 5%" },
+                            ].map(({ label, val, sub }) => (
+                              <div key={label} className="text-center">
+                                <p className="text-[8px] text-muted-foreground/60">{label}</p>
+                                <p className={`text-[11px] font-bold tabular-nums ${val >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                  {val > 0 ? "+" : ""}{val.toFixed(1)}%
+                                </p>
+                                <p className="text-[8px] text-muted-foreground/40">{sub}</p>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Ruin probability explanation */}
+                          <p className="text-[9px] text-muted-foreground/50 leading-relaxed">
+                            <span className={`font-semibold ${ruinColor}`}>{mc.ruinPct}% ruin risk</span>
+                            {" "}— share of simulations where cumulative P&L touched −20% or worse at any point.
+                            {" "}P25–P75 band is your 50% confidence interval for final return.
+                          </p>
                         </div>
                       );
                     })()}

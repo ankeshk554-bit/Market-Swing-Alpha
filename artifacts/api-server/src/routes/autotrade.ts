@@ -770,6 +770,69 @@ function simulateBacktest(allBars: OHLCBar[], indArr: BarIndicators[], p: SimPar
     ? parseFloat((grossWins / grossLosses).toFixed(2))
     : grossWins > 0 ? 99.99 : 0;
 
+  // ── Monte Carlo simulation ─────────────────────────────────────────────────
+  // Shuffle the observed trade P&Ls 500 times to build a distribution of
+  // possible equity paths, revealing how much luck played a role in ordering.
+  const MC_ITERATIONS = 500;
+  const RUIN_THRESHOLD = -20; // cumulative % at which we call it "ruin"
+
+  function pctile(sorted: number[], p: number): number {
+    const idx = (p / 100) * (sorted.length - 1);
+    const lo = Math.floor(idx), hi = Math.ceil(idx);
+    return parseFloat((sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo)).toFixed(2));
+  }
+
+  type MCBand = { step: number; p5: number; p25: number; p50: number; p75: number; p95: number };
+  let monteCarlo: {
+    iterations: number;
+    bands: MCBand[];
+    finalP5: number; finalP25: number; finalP50: number; finalP75: number; finalP95: number;
+    ruinPct: number;
+  } | null = null;
+
+  if (trades.length >= 3) {
+    const pnls = trades.map(t => t.pnlPct);
+    const n    = pnls.length;
+    const stepMatrix: number[][] = Array.from({ length: n }, () => []);
+    const allFinals: number[]    = [];
+    let ruinCount = 0;
+
+    for (let iter = 0; iter < MC_ITERATIONS; iter++) {
+      // Fisher-Yates shuffle
+      const arr = [...pnls];
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      let cum = 0;
+      let hitRuin = false;
+      for (let s = 0; s < n; s++) {
+        cum += arr[s];
+        stepMatrix[s].push(cum);
+        if (cum <= RUIN_THRESHOLD) hitRuin = true;
+      }
+      allFinals.push(cum);
+      if (hitRuin) ruinCount++;
+    }
+
+    const bands: MCBand[] = stepMatrix.map((vals, s) => {
+      const sorted = [...vals].sort((a, b) => a - b);
+      return { step: s + 1, p5: pctile(sorted, 5), p25: pctile(sorted, 25), p50: pctile(sorted, 50), p75: pctile(sorted, 75), p95: pctile(sorted, 95) };
+    });
+
+    const sortedFinals = [...allFinals].sort((a, b) => a - b);
+    monteCarlo = {
+      iterations: MC_ITERATIONS,
+      bands,
+      finalP5:  pctile(sortedFinals,  5),
+      finalP25: pctile(sortedFinals, 25),
+      finalP50: pctile(sortedFinals, 50),
+      finalP75: pctile(sortedFinals, 75),
+      finalP95: pctile(sortedFinals, 95),
+      ruinPct: parseFloat((ruinCount / MC_ITERATIONS * 100).toFixed(1)),
+    };
+  }
+
   return {
     totalTrades: trades.length, wins, losses,
     winRate:         trades.length ? parseFloat((wins / trades.length * 100).toFixed(1)) : 0,
@@ -787,6 +850,7 @@ function simulateBacktest(allBars: OHLCBar[], indArr: BarIndicators[], p: SimPar
     takeProfitCount: trades.filter(t => t.exitReason === "Take Profit").length,
     timeExitCount:   trades.filter(t => t.exitReason === "Time Exit").length,
     trades: trades.slice(-60),
+    monteCarlo,
   };
 }
 
