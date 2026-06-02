@@ -458,7 +458,7 @@ function QuickStockView({ symbol, quick }: {
                 {/* EMA overlays */}
                 {showQEma20  && <Line type="monotone" dataKey="ema20"  stroke="#eab308" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
                 {showQEma50  && <Line type="monotone" dataKey="ema50"  stroke="#3b82f6" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
-                {showEma200 && <Line type="monotone" dataKey="ema200" stroke="#f43f5e" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
+                {showQEma200 && <Line type="monotone" dataKey="ema200" stroke="#f43f5e" dot={false} strokeWidth={1.5} activeDot={false} connectNulls />}
                 {/* S/R levels */}
                 {showQSR && qSrLevels.map((lvl, i) => (
                   <ReferenceLine key={i} y={lvl.price}
