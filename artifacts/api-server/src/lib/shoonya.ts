@@ -1,5 +1,24 @@
 import crypto from "crypto";
+import https from "https";
 import { logger } from "./logger.js";
+import { SocksProxyAgent } from "socks-proxy-agent";
+import WebSocket from "ws";
+
+// ─── Proxy configuration ──────────────────────────────────────────────────────
+
+const PROXY_URL = process.env.SHOONYA_PROXY_URL ?? "socks5://127.0.0.1:8501";
+
+function getProxyAgent(): SocksProxyAgent | undefined {
+  if (process.env.SHOONYA_DISABLE_PROXY === "true") return undefined;
+  try {
+    return new SocksProxyAgent(PROXY_URL);
+  } catch (err) {
+    logger.warn({ err, proxy: PROXY_URL }, "Failed to create SOCKS proxy agent");
+    return undefined;
+  }
+}
+
+const proxyAgent = getProxyAgent();
 
 // ─── TOTP (RFC 6238 · HMAC-SHA1 · base32) ────────────────────────────────────
 
@@ -66,11 +85,14 @@ const API = "https://api.shoonya.com/NorenWClientTP";
 
 async function sPost(endpoint: string, data: Record<string, unknown>, jKey?: string): Promise<any> {
   const body = `jData=${encodeURIComponent(JSON.stringify(data))}${jKey ? `&jKey=${jKey}` : ""}`;
-  const res = await fetch(`${API}/${endpoint}`, {
+  const url = `${API}/${endpoint}`;
+
+  const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body,
     signal: AbortSignal.timeout(12_000),
+    ...(proxyAgent ? { agent: proxyAgent } : {}),
   });
   if (!res.ok) {
     if (res.status === 502 || res.status === 503 || res.status === 504) {
@@ -124,18 +146,55 @@ function resubAll() {
 
 let wsRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
-function connectWs() {
+async function connectWs() {
   if (!state.susertoken || !state.userId) return;
   if (wsRetryTimer) { clearTimeout(wsRetryTimer); wsRetryTimer = null; }
 
+  const wsUrl = "wss://api.shoonya.com/NorenWClientTP/socket.io";
   let ws: WebSocket;
+
   try {
-    ws = new WebSocket("wss://api.shoonya.com/NorenWClientTP/socket.io");
+    if (proxyAgent) {
+      // Connect WebSocket through SOCKS5 proxy
+      const parsed = new URL(PROXY_URL);
+      const proxyHost = parsed.hostname;
+      const proxyPort = parseInt(parsed.port, 10) || 1080;
+
+      // Create raw TCP connection through SOCKS5 proxy
+      const { socket } = await SocksClient.createConnection({
+        proxy: {
+          host: proxyHost,
+          port: proxyPort,
+          type: 5, // SOCKS5
+        },
+        destination: {
+          host: "api.shoonya.com",
+          port: 443,
+        },
+        command: "connect",
+        timeout: 10000,
+      });
+
+      // Wrap the socket with TLS
+      const tlsSocket = https.connect({
+        socket: socket as any,
+        servername: "api.shoonya.com",
+      });
+
+      // Create WebSocket over the TLS socket
+      ws = new WebSocket(wsUrl, {
+        socket: tlsSocket as any,
+      });
+    } else {
+      // Direct connection (no proxy)
+      ws = new WebSocket(wsUrl);
+    }
   } catch (err) {
-    logger.warn({ err }, "Shoonya WS create failed");
+    logger.warn({ err }, "Shoonya WS create failed (proxy?)");
     scheduleWsReconnect();
     return;
   }
+
   state.ws = ws;
 
   ws.addEventListener("open", () => {
