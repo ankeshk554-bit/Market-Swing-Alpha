@@ -82,8 +82,12 @@ function BreadthGauge({ advancers, decliners, unchanged }: { advancers: number; 
 }
 
 export default function Home() {
-  const { data: marketOverview, isLoading: isLoadingMarket } = useGetMarketOverview();
-  const { data: signalStats, isLoading: isLoadingStats } = useGetSignalStats();
+  const { data: marketOverview, isLoading: isLoadingMarket } = useGetMarketOverview({
+    query: { refetchInterval: 30_000, staleTime: 15_000 },
+  });
+  const { data: signalStats, isLoading: isLoadingStats } = useGetSignalStats({
+    query: { refetchInterval: 60_000, staleTime: 30_000 },
+  });
 
   return (
     <div className="space-y-6">

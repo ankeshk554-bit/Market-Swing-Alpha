@@ -62,8 +62,9 @@ export function NiftyVolumeProfile() {
       if (!r.ok) throw new Error("Failed to load");
       return r.json();
     },
-    staleTime: 9 * 60 * 1000,
+    staleTime: 60_000,
     retry: 1,
+    refetchInterval: 30_000,
   });
 
   // Only show bins that have at least 1 TPO hit

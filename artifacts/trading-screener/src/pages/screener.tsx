@@ -467,7 +467,9 @@ type SortKey = "score" | "distancePct" | "buyPressurePct" | "symbol" | "sector";
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function Screener() {
-  const { data: presets } = useListScreenerPresets();
+  const { data: presets } = useListScreenerPresets({
+    query: { refetchInterval: 60_000, staleTime: 30_000 },
+  });
   const runScreenerMutation = useRunScreener();
 
   const [criteria, setCriteria] = useState<ScreenerCriteria>({ exchange: "ALL" });
@@ -502,8 +504,9 @@ export default function Screener() {
       if (!r.ok) throw new Error("Failed to fetch VWAP scan");
       return r.json();
     },
-    staleTime: 30 * 60 * 1000,
+    staleTime: 60_000,
     retry: 1,
+    refetchInterval: 30_000,
   });
 
   // VWAP scan local sorting/filtering

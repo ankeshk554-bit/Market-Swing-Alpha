@@ -69,6 +69,8 @@ export default function Journal() {
       if (!r.ok) throw new Error("Failed to load journal");
       return r.json();
     },
+    refetchInterval: 30_000,
+    staleTime: 15_000,
   });
 
   // ── Add entry ──────────────────────────────────────────────────────────────

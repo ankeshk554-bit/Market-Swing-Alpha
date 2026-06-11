@@ -140,6 +140,8 @@ export default function Settings() {
       if (!r.ok) throw new Error("Failed to load settings");
       return r.json();
     },
+    refetchInterval: 30_000,
+    staleTime: 15_000,
   });
 
   const retry = useMutation<{ ok: boolean; error?: string }, Error>({

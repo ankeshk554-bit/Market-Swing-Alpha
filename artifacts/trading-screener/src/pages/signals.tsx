@@ -180,6 +180,8 @@ export default function Signals() {
   const { data, isLoading } = useListSignals({
     type: type === "ALL" ? undefined : type,
     minWinRate: minWinRate[0]
+  }, {
+    query: { refetchInterval: 30_000, staleTime: 15_000 },
   });
 
   const filteredSignals = React.useMemo(() => {

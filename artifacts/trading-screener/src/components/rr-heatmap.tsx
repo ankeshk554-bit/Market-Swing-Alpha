@@ -152,7 +152,8 @@ export function RrHeatmap() {
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
-    staleTime: 5 * 60 * 1000,
+    staleTime: 60_000,
+    refetchInterval: 30_000,
   });
 
   const sectors = useMemo(() => {

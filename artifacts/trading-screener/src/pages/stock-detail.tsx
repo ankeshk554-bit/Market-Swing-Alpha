@@ -730,7 +730,7 @@ export default function StockDetail() {
   const [posCalcRisk, setPosCalcRisk] = useState("1");
   const tradingViewSymbol = useMemo(() => `NSE:${symbol}`, [symbol]);
 
-  const { data, isLoading, isError } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol, retry: false } as any });
+  const { data, isLoading, isError } = useGetStock(symbol!, { period }, { query: { enabled: !!symbol, retry: false, refetchInterval: 30_000, staleTime: 15_000 } as any });
   const addToWatchlistMutation = useAddToWatchlist();
 
   const createAlertMutation = useMutation({

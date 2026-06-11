@@ -242,6 +242,7 @@ export default function HeatMap() {
       return r.json();
     },
     staleTime: 5 * 60 * 1000,
+    refetchInterval: 30_000,
   });
 
   const allSectors = useMemo(() => {

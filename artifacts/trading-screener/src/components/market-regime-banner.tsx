@@ -99,8 +99,9 @@ export function useRegime() {
       if (!r.ok) throw new Error("Failed to fetch regime");
       return r.json();
     },
-    staleTime: 15 * 60 * 1000,
+    staleTime: 60_000,
     retry: 1,
+    refetchInterval: 30_000,
   });
 }
 

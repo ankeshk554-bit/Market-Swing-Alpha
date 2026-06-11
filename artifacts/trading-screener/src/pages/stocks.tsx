@@ -160,6 +160,8 @@ export default function Stocks() {
     sector: sector || undefined,
     limit: isSearching ? 200 : limit,
     offset: isSearching ? 0 : (page - 1) * limit,
+  }, {
+    query: { refetchInterval: 30_000, staleTime: 15_000 },
   });
 
   const filteredStocks = useMemo(() => {

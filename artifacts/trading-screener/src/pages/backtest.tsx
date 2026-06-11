@@ -55,6 +55,8 @@ function useSummary() {
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
+    refetchInterval: 30_000,
+    staleTime: 15_000,
   });
 }
 
@@ -66,6 +68,8 @@ function useHistory() {
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
+    refetchInterval: 30_000,
+    staleTime: 15_000,
   });
 }
 

@@ -1164,7 +1164,9 @@ function WatchlistRow({
 
 export default function Watchlist() {
   const queryClient = useQueryClient();
-  const { data, isLoading } = useGetWatchlist();
+  const { data, isLoading } = useGetWatchlist({
+    query: { refetchInterval: 30_000, staleTime: 15_000 },
+  });
   const removeFromWatchlist = useRemoveFromWatchlist();
   const { permission, request: requestPermission } = useNotificationPermission();
   const [checking, setChecking] = useState(false);
@@ -1184,7 +1186,8 @@ export default function Watchlist() {
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
-    staleTime: 5 * 60 * 1000,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
   });
 
   const { data: sparklines } = useQuery<Record<string, { date: string; close: number }[]>>({
@@ -1194,7 +1197,8 @@ export default function Watchlist() {
       if (!r.ok) return {};
       return r.json();
     },
-    staleTime: 15 * 60 * 1000,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
     enabled: (data?.items?.length ?? 0) > 0,
   });
 
@@ -1214,7 +1218,8 @@ export default function Watchlist() {
       );
       return Object.fromEntries(entries) as Record<string, FairValueData>;
     },
-    staleTime: 30 * 60 * 1000,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
     enabled: (data?.items?.length ?? 0) > 0,
   });
 

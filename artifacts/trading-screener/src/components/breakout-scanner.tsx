@@ -144,8 +144,9 @@ export function BreakoutScanner() {
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
-    staleTime: 14 * 60 * 1000,
+    staleTime: 60_000,
     retry: 1,
+    refetchInterval: 30_000,
   });
 
   const filtered = (data?.breakouts ?? []).filter(b =>

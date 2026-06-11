@@ -28,8 +28,8 @@ import OptionsChain from "@/pages/options";
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      refetchOnWindowFocus: false,
-      staleTime: 1000 * 60 * 5, // 5 minutes
+      refetchOnWindowFocus: true,
+      staleTime: 1000 * 15, // 15 seconds
     },
   },
 });

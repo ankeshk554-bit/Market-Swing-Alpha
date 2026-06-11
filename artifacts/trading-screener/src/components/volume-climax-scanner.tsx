@@ -295,8 +295,9 @@ export function VolumeClimaxScanner() {
       if (!r.ok) throw new Error("Failed");
       return r.json();
     },
-    staleTime: 14 * 60 * 1000,
+    staleTime: 60_000,
     retry: 1,
+    refetchInterval: 30_000,
   });
 
   const all    = data?.climaxes ?? [];
