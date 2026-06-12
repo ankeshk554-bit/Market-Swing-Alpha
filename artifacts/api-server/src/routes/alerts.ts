@@ -2,12 +2,13 @@ import { Router } from "express";
 import { db, priceAlertsTable, stocksTable } from "@workspace/db";
 import { eq, and, desc } from "drizzle-orm";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
-import { getOrFetchStock } from "../lib/dataRefresher.js";
+import { getOrFetchStock, refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
 // GET /api/alerts
 router.get("/alerts", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const { active } = req.query;
   const rows = await db
     .select()

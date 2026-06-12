@@ -2,6 +2,7 @@ import { Router } from "express";
 import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 import { logger } from "../lib/logger.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -174,6 +175,7 @@ async function poolMap<T, R>(
 // ─── Route ────────────────────────────────────────────────────────────────────
 
 router.get("/signals/volume-climax", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const refresh = req.query.refresh === "true";
   const typeFilter = (req.query.type as string | undefined) ?? "ALL";
 

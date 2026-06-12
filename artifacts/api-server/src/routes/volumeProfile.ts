@@ -2,6 +2,7 @@ import { Router } from "express";
 import YahooFinance from "yahoo-finance2";
 import { z } from "zod/v4";
 import { logger } from "../lib/logger.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 const yf = new YahooFinance();
@@ -113,6 +114,7 @@ function computeProfile(
 // ─── Route ────────────────────────────────────────────────────────────────────
 
 router.get("/market/volume-profile", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const refresh = req.query.refresh === "true";
 
   if (!refresh && cache && Date.now() - cache.at < CACHE_TTL) {
@@ -130,8 +132,8 @@ router.get("/market/volume-profile", async (req, res) => {
     });
 
     const allBars = (result.quotes ?? []).filter(
-      q => q.close && q.open && q.high && q.low,
-    );
+      q => q.close != null && q.open != null && q.high != null && q.low != null,
+    ) as Array<{ date: Date; open: number; high: number; low: number; close: number; volume: number }>;
 
     if (allBars.length === 0) {
       return res.status(503).json({ error: "No intraday data available" });
@@ -156,8 +158,8 @@ router.get("/market/volume-profile", async (req, res) => {
     const isMostRecent = sessionDate === todayIST;
 
     // Adaptive bin size: aim for ~80 bins across the day's range
-    const dayHigh = Math.max(...sessionBars.map(b => b.high));
-    const dayLow  = Math.min(...sessionBars.map(b => b.low));
+    const dayHigh = Math.max(...sessionBars.map(b => b.high ?? 0));
+    const dayLow  = Math.min(...sessionBars.map(b => b.low ?? Infinity));
     const range   = dayHigh - dayLow;
     let binSize   = 10;  // default
     if      (range > 600) binSize = 25;
@@ -167,7 +169,7 @@ router.get("/market/volume-profile", async (req, res) => {
 
     const { bins, poc, vah, val } = computeProfile(sessionBars, binSize);
 
-    const currentPrice = sessionBars[sessionBars.length - 1].close;
+    const currentPrice = sessionBars[sessionBars.length - 1].close ?? 0;
 
     const response: VolumeProfileResponse = {
       symbol:       "^NSEI",

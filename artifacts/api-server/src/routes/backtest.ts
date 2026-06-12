@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { db, signalsTable, stocksTable } from "@workspace/db";
 import { eq, and, gte, desc } from "drizzle-orm";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -150,6 +151,7 @@ async function getRecentSignalHistory() {
 
 // GET /api/backtest/summary
 router.get("/backtest/summary", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const setups = Object.entries(SETUP_STATS).map(([name, stat]) => ({
     name,
     ...stat,
@@ -193,6 +195,7 @@ router.get("/backtest/summary", async (req, res) => {
 
 // GET /api/backtest/history
 router.get("/backtest/history", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const history = await getRecentSignalHistory();
   const wins = history.filter(h => h.outcome === "WIN");
   const losses = history.filter(h => h.outcome === "LOSS");

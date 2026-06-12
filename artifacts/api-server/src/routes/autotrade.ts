@@ -5,6 +5,7 @@ import { z } from "zod/v4";
 import { logger } from "../lib/logger.js";
 import { executeTrigger, getAutoTradeStatus } from "../lib/autoTradeEngine.js";
 import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -40,18 +41,21 @@ const RuleSchema = z.object({
 
 // GET /api/autotrade/rules
 router.get("/autotrade/rules", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const rules = await db.select().from(autoTradeRulesTable).orderBy(desc(autoTradeRulesTable.createdAt));
   res.json({ rules });
 });
 
 // GET /api/autotrade/logs
 router.get("/autotrade/logs", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const logs = await db.select().from(autoTradeLogsTable).orderBy(desc(autoTradeLogsTable.createdAt)).limit(100);
   res.json({ logs });
 });
 
 // GET /api/autotrade/scheduler-status
 router.get("/autotrade/scheduler-status", (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   res.json(getAutoTradeStatus());
 });
 
@@ -106,6 +110,7 @@ router.post("/autotrade/rules/:id/trigger", async (req, res) => {
 
 // GET /api/autotrade/daily-pnl — today's auto-trade P&L summary
 router.get("/autotrade/daily-pnl", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   try {
     // IST midnight today
     const nowIST = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
@@ -275,6 +280,7 @@ router.get("/autotrade/daily-pnl", async (_req, res) => {
 
 // GET /api/autotrade/weekly-pnl — last 5 trading-day P&L bars
 router.get("/autotrade/weekly-pnl", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   try {
     // Build last-5 trading days in IST (Mon–Fri)
     const IST = 5.5 * 60 * 60 * 1000;
@@ -388,6 +394,7 @@ router.get("/autotrade/weekly-pnl", async (_req, res) => {
 
 // GET /api/autotrade/rule-performance — 30-day per-rule stats
 router.get("/autotrade/rule-performance", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   try {
     const IST = 5.5 * 60 * 60 * 1000;
     const nowIST = new Date(Date.now() + IST);
@@ -506,6 +513,7 @@ router.post("/autotrade/check-now", async (req, res) => {
 
 // GET /api/autotrade/export-csv?days=30 — download trade journal as CSV
 router.get("/autotrade/export-csv", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   try {
     const days = Math.min(Math.max(parseInt(String(req.query.days ?? "30"), 10) || 30, 1), 365);
     const IST = 5.5 * 60 * 60 * 1000;
@@ -1197,6 +1205,7 @@ router.post("/autotrade/backtest/optimize", async (req, res) => {
 
 // GET /api/autotrade/quote?symbol=RELIANCE — latest close price for position sizing
 router.get("/autotrade/quote", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const parsed = z.string().min(1).safeParse(req.query.symbol);
   if (!parsed.success) { res.status(400).json({ error: "symbol required" }); return; }
   try {

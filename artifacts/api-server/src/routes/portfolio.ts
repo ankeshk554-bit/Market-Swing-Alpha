@@ -5,17 +5,20 @@ import {
   ensurePortfolioExists, getPortfolioSummary,
   resetPortfolio, checkAndExitPositions, autoEnterPositions,
 } from "../lib/portfolioEngine.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
 // GET /api/portfolio/summary
 router.get("/portfolio/summary", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const data = await getPortfolioSummary();
   res.json(data);
 });
 
 // GET /api/portfolio/history
 router.get("/portfolio/history", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const closed = await db
     .select()
     .from(portfolioPositionsTable)
@@ -40,6 +43,7 @@ router.get("/portfolio/history", async (_req, res) => {
 
 // GET /api/portfolio/equity-curve
 router.get("/portfolio/equity-curve", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const snapshots = await db
     .select()
     .from(portfolioSnapshotsTable)
@@ -114,6 +118,7 @@ router.post("/portfolio/positions/:id/close", async (req, res) => {
 
 // GET /api/portfolio/pnl-attribution — P&L breakdown by strategy and sector
 router.get("/portfolio/pnl-attribution", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const weeksBack = Math.min(Math.max(parseInt((req.query.weeks as string) ?? "12", 10), 4), 52);
 
   const closed = await db

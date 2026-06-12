@@ -2,7 +2,7 @@ import { Router } from "express";
 import { db, watchlistTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { AddToWatchlistBody, RemoveFromWatchlistParams } from "@workspace/api-zod";
-import { getOrFetchStock } from "../lib/dataRefresher.js";
+import { getOrFetchStock, refreshStaleStocks } from "../lib/dataRefresher.js";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 import { checkWatchlistPullbacks, getAlertHistory } from "../lib/watchlistAlertEngine.js";
 import { runVWAPScan } from "./screener.js";
@@ -11,6 +11,7 @@ import { fetchHistoricalBars, fetchFundamentals } from "../lib/yahooFetcher.js";
 const router = Router();
 
 router.get("/watchlist", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const items = await db.select().from(watchlistTable);
   const enriched = await Promise.all(
     items.map(async item => {
@@ -27,10 +28,10 @@ router.get("/watchlist", async (_req, res) => {
         currentPrice: stock?.currentPrice ?? item.addedPrice,
         change: stock?.change ?? 0,
         changePct: stock?.changePct ?? 0,
-        targetMeanPrice: stock?.targetMeanPrice ?? null,
+        targetMeanPrice: (stock as any)?.targetMeanPrice ?? null,
         marketCap: stock?.marketCap ?? null,
-        pe: stock?.pe ?? null,
-        dividendYield: stock?.dividendYield ?? null,
+        pe: (stock as any)?.pe ?? null,
+        dividendYield: (stock as any)?.dividendYield ?? null,
         indicators: {
           rsi14: stock?.rsi14 ?? null,
           macdLine: stock?.macdLine ?? null,
@@ -57,6 +58,7 @@ router.get("/watchlist", async (_req, res) => {
 });
 
 router.get("/watchlist/sparklines", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const items = await db.select().from(watchlistTable);
   const results: Record<string, { date: string; close: number }[]> = {};
 
@@ -107,10 +109,10 @@ router.post("/watchlist", async (req, res) => {
     currentPrice: stock?.currentPrice ?? addedPrice,
     change: stock?.change ?? 0,
     changePct: stock?.changePct ?? 0,
-    targetMeanPrice: stock?.targetMeanPrice ?? null,
+    targetMeanPrice: (stock as any)?.targetMeanPrice ?? null,
     marketCap: stock?.marketCap ?? null,
-    pe: stock?.pe ?? null,
-    dividendYield: stock?.dividendYield ?? null,
+    pe: (stock as any)?.pe ?? null,
+    dividendYield: (stock as any)?.dividendYield ?? null,
     indicators: {
       rsi14: stock?.rsi14 ?? null,
       macdLine: stock?.macdLine ?? null,
@@ -207,6 +209,7 @@ router.get("/watchlist/alerts/history", (_req, res) => {
 });
 
 router.get("/watchlist/alerts/check", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   try {
     const scan = await runVWAPScan();
     const triggered = await checkWatchlistPullbacks(scan);
@@ -222,6 +225,7 @@ router.get("/watchlist/alerts/check", async (_req, res) => {
 });
 
 router.get("/watchlist/fair-value/:symbol", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const symbol = (req.params.symbol ?? "").toUpperCase().trim();
   if (!symbol) {
     res.status(400).json({ error: "Symbol required" });

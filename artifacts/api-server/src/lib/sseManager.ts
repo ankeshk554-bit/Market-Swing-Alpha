@@ -7,7 +7,7 @@ export interface SseClient {
 }
 
 export interface SseEvent {
-  type: "signal" | "refresh_complete" | "market_open" | "market_close" | "heartbeat" | "autotrade_trigger" | "watchlist_alert";
+  type: "signal" | "refresh_complete" | "market_open" | "market_close" | "heartbeat" | "autotrade_trigger" | "watchlist_alert" | "quote_refresh" | "broker_connected" | "broker_connect_failed";
   data: Record<string, unknown>;
 }
 

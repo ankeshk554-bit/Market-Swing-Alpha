@@ -3,11 +3,15 @@ import { db, stocksTable } from "@workspace/db";
 import { desc, asc, eq } from "drizzle-orm";
 import { fetchQuote, fetchHistoricalBars } from "../lib/yahooFetcher.js";
 import { INDEX_UNIVERSE, STOCK_UNIVERSE } from "../lib/stockUniverse.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
 // GET /api/market/overview
 router.get("/market/overview", async (req, res) => {
+  // Refresh stale prices in background (no await — don't block response)
+  refreshStaleStocks().catch(() => {});
+
   // Fetch indices
   const indices = await Promise.all(
     INDEX_UNIVERSE.map(async idx => {
@@ -100,6 +104,7 @@ router.get("/market/overview", async (req, res) => {
 
 // GET /api/market/sectors
 router.get("/market/sectors", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const allStocks = await db.select().from(stocksTable);
 
   const sectorMap = new Map<string, {
@@ -135,6 +140,7 @@ router.get("/market/sectors", async (req, res) => {
 
 // GET /api/market/regime  — Nifty 50 EMA50/200 golden-cross / death-cross regime
 router.get("/market/regime", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   try {
     const bars = await fetchHistoricalBars("^NSEI", "1y");
     if (!bars.length) {
@@ -313,6 +319,7 @@ const SECTOR_CONFIG: { sector: string; emoji: string; symbols: string[] }[] = [
 
 // GET /api/market/sector-rotation
 router.get("/market/sector-rotation", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   if (sectorRotCache && Date.now() < sectorRotCache.expiresAt) {
     res.json({ sectors: sectorRotCache.data, cached: true, asOf: new Date(sectorRotCache.expiresAt - SECTOR_ROT_TTL).toISOString() });
     return;

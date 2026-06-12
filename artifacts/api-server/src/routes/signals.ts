@@ -2,6 +2,7 @@ import { Router } from "express";
 import { db, signalsTable, stocksTable } from "@workspace/db";
 import { eq, and, gte, desc } from "drizzle-orm";
 import { ListSignalsQueryParams } from "@workspace/api-zod";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -38,6 +39,7 @@ router.get("/signals", async (req, res) => {
   const conditions = [eq(signalsTable.active, true), gte(signalsTable.winRate, minWinRate)];
   if (type !== "ALL") conditions.push(eq(signalsTable.signalType, type));
 
+  refreshStaleStocks().catch(() => {});
   const signals = await db.select()
     .from(signalsTable)
     .where(and(...conditions))

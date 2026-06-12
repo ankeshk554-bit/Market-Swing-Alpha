@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -145,6 +146,7 @@ const TTL = 15 * 60 * 1000;
 
 // GET /api/signals/breakouts?type=ALL&minVolRatio=1.2&minStrength=1
 router.get("/signals/breakouts", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const typeFilter  = ((req.query.type as string) ?? "ALL").toUpperCase();
   const minVolRatio = parseFloat((req.query.minVolRatio as string) ?? "1.0");
   const minStrength = parseInt((req.query.minStrength  as string) ?? "1", 10);

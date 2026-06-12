@@ -5,6 +5,7 @@ import { RunScreenerBody } from "@workspace/api-zod";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 import { fetchHistoricalBars } from "../lib/yahooFetcher.js";
 import { computeCumulativeVWAP, computeAVWAP, computeOrderFlow } from "../lib/indicators.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -214,12 +215,14 @@ function stockToResponse(s: typeof stocksTable.$inferSelect) {
 
 // GET /api/screener/vwap-scan
 router.get("/screener/vwap-scan", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const results = await runVWAPScan();
   res.json({ results, scannedAt: new Date().toISOString(), cached: !!(vwapCache && Date.now() < vwapCache.expiresAt - VWAP_TTL + 1000) });
 });
 
 // GET /api/screener/rr-heatmap — Risk:Reward scatter data from VWAP bands + 52w position
 router.get("/screener/rr-heatmap", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const scan = await runVWAPScan();
 
   // Join with stocks table for 52w high/low
@@ -343,6 +346,7 @@ router.post("/screener/run", async (req, res) => {
 
 // GET /api/screener/presets
 router.get("/screener/presets", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const presets = await db.select().from(screenerPresetsTable);
   res.json({
     presets: presets.map(p => ({

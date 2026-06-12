@@ -4,7 +4,7 @@ import { eq, and, ilike, SQL } from "drizzle-orm";
 import { z } from "zod/v4";
 import { ListStocksQueryParams, GetStockParams, GetStockQueryParams } from "@workspace/api-zod";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
-import { getOrFetchStock, refreshStockData } from "../lib/dataRefresher.js";
+import { getOrFetchStock, refreshStockData, refreshStaleStocks } from "../lib/dataRefresher.js";
 import { fetchHistoricalBars, fetchFundamentals } from "../lib/yahooFetcher.js";
 import { computeAllIndicators, computeCumulativeVWAP, computeAVWAP, computeOrderFlow, computeVolumeProfile } from "../lib/indicators.js";
 import { detectSignals, computeSupportResistance } from "../lib/signalDetector.js";
@@ -51,6 +51,7 @@ function stockToResponse(s: typeof stocksTable.$inferSelect) {
 
 // GET /api/stocks
 router.get("/stocks", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const parsed = ListStocksQueryParams.safeParse(req.query);
   const params = parsed.success ? parsed.data : { exchange: "NSE" as const, limit: 50, offset: 0 };
 

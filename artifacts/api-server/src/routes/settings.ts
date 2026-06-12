@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
 import { shoonyaLogin, getShoonyaStatus } from "../lib/shoonya.js";
 import { getNextAutoReconnectIST } from "../lib/scheduler.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -26,6 +27,7 @@ function mask(key: string, value: string): string {
 
 // GET /api/settings/shoonya — return current config (masked) + connection status
 router.get("/settings/shoonya", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   try {
     const rows = await db
       .select()

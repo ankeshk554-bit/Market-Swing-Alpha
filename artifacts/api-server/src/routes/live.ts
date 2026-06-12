@@ -5,11 +5,13 @@ import {
   type PlaceOrderParams,
 } from "../lib/shoonya.js";
 import { z } from "zod/v4";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
 // GET /api/live/status
 router.get("/live/status", (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   res.json(getShoonyaStatus());
 });
 
@@ -21,6 +23,7 @@ router.post("/live/connect", async (_req, res) => {
 
 // GET /api/live/quote/:symbol  — single REST quote (one-shot)
 router.get("/live/quote/:symbol", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const symbol = (req.params.symbol ?? "").toUpperCase();
   const quote = await getRestQuote(symbol);
   if (!quote) {
@@ -32,6 +35,7 @@ router.get("/live/quote/:symbol", async (req, res) => {
 
 // GET /api/live/stream?symbols=TCS,INFY  — SSE live price feed
 router.get("/live/stream", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const raw = (req.query.symbols as string) ?? "";
   const symbols = raw.split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
 
@@ -118,6 +122,7 @@ router.delete("/live/order/:orderId", async (req, res) => {
 
 // GET /api/live/orders — order book
 router.get("/live/orders", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const result = await getOrderBook();
   if (!result.ok) { res.status(503).json({ error: result.error }); return; }
   res.json({ orders: result.orders ?? [] });
@@ -125,6 +130,7 @@ router.get("/live/orders", async (_req, res) => {
 
 // GET /api/live/positions — position book
 router.get("/live/positions", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const result = await getPositions();
   if (!result.ok) { res.status(503).json({ error: result.error }); return; }
   res.json({ positions: result.positions ?? [] });
@@ -132,6 +138,7 @@ router.get("/live/positions", async (_req, res) => {
 
 // GET /api/live/funds — available margin/funds
 router.get("/live/funds", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const result = await getFunds();
   if (!result.ok) { res.status(503).json({ error: result.error }); return; }
   res.json(result.funds);

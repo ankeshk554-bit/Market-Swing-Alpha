@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { tradeJournalTable } from "@workspace/db";
 import { eq, desc } from "drizzle-orm";
 import { z } from "zod/v4";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -29,6 +30,7 @@ const UpdateJournalEntry = z.object({
 
 // GET /api/journal  — list all entries
 router.get("/journal", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const entries = await db
     .select()
     .from(tradeJournalTable)

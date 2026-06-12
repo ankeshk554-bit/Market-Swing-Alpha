@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { addSseClient, removeSseClient } from "../lib/sseManager.js";
-import { getMarketStatus, getLastRefreshAt } from "../lib/scheduler.js";
+import { getMarketStatus, getLastRefreshAt, getLastQuoteRefreshAt } from "../lib/scheduler.js";
 
 const router = Router();
 

@@ -6,8 +6,12 @@ import { computeAllIndicators } from "./indicators.js";
 import { detectSignals } from "./signalDetector.js";
 import { logger } from "./logger.js";
 
-// Cache TTL in ms: 30 minutes for cached data
+// Cache TTL in ms: 30 minutes for deep cached data (indicators + signals)
 const CACHE_TTL_MS = 30 * 60 * 1000;
+// Live price staleness: 90 seconds — quotes older than this are considered stale
+const LIVE_PRICE_STALE_MS = 90 * 1000;
+// On-demand stale threshold: 2 minutes — if data is older than this, refresh on API request
+const ONDEMAND_STALE_MS = 2 * 60 * 1000;
 
 export async function refreshStockData(symbol: string): Promise<void> {
   const stockInfo = STOCK_UNIVERSE.find(s => s.symbol === symbol);
@@ -109,7 +113,7 @@ export async function refreshStockData(symbol: string): Promise<void> {
         stopLoss: sig.stopLoss,
         riskRewardRatio: sig.riskRewardRatio,
         strength: sig.strength,
-        indicators: indicators as Record<string, number | null>,
+        indicators: indicators as unknown as Record<string, number | null>,
         active: true,
       });
     }
@@ -133,6 +137,82 @@ export async function getOrFetchStock(symbol: string) {
   await refreshStockData(symbol);
   const fresh = await db.select().from(stocksTable).where(eq(stocksTable.symbol, symbol)).limit(1);
   return fresh[0] ?? null;
+}
+
+/**
+ * Lightweight refresh: only fetches the live quote and updates price/change/volume.
+ * Does NOT recompute indicators or signals (that is expensive). Use this for
+ * real-time price updates during market hours.
+ */
+export async function refreshStockQuotes(symbol: string): Promise<void> {
+  const stockInfo = STOCK_UNIVERSE.find(s => s.symbol === symbol);
+  if (!stockInfo) return;
+
+  try {
+    const quote = await fetchQuote(stockInfo.yahooSymbol);
+    if (!quote || !quote.regularMarketPrice) return;
+
+    // Derive change from quote if available, otherwise compute from prev close
+    const change = quote.regularMarketChange ?? 0;
+    const changePct = quote.regularMarketChangePercent ?? 0;
+
+    await db
+      .update(stocksTable)
+      .set({
+        currentPrice: quote.regularMarketPrice,
+        change: parseFloat(change.toFixed(2)),
+        changePct: parseFloat(changePct.toFixed(2)),
+        volume: quote.regularMarketVolume ?? 0,
+        marketCap: quote.marketCap ?? null,
+        high52w: quote.fiftyTwoWeekHigh ?? null,
+        low52w: quote.fiftyTwoWeekLow ?? null,
+        updatedAt: new Date(),
+      })
+      .where(eq(stocksTable.symbol, symbol));
+
+    logger.debug({ symbol, price: quote.regularMarketPrice, changePct }, "Quote refresh");
+  } catch (err) {
+    logger.warn({ symbol, err }, "Quote refresh failed");
+  }
+}
+
+/** Check if the stock's last quote-only update is stale (live price). */
+export function isQuoteStale(updatedAt: Date): boolean {
+  return Date.now() - updatedAt.getTime() > LIVE_PRICE_STALE_MS;
+}
+
+/** Check if data is stale for on-demand refresh (2 min threshold). */
+export function isOnDemandStale(updatedAt: Date): boolean {
+  return Date.now() - updatedAt.getTime() > ONDEMAND_STALE_MS;
+}
+
+/**
+ * Refresh all stocks that are stale (on-demand threshold) in the background.
+ * Called from API endpoints so every frontend poll triggers fresh data.
+ */
+export async function refreshStaleStocks(): Promise<void> {
+  try {
+    const rows = await db
+      .select({ symbol: stocksTable.symbol, updatedAt: stocksTable.updatedAt })
+      .from(stocksTable);
+
+    const stale = rows.filter((r) => isOnDemandStale(r.updatedAt));
+    if (stale.length === 0) return;
+
+    // Refresh stale stocks in parallel batches (max 8 at a time)
+    const batchSize = 8;
+    for (let i = 0; i < stale.length; i += batchSize) {
+      const batch = stale.slice(i, i + batchSize);
+      await Promise.all(batch.map((s) => refreshStockQuotes(s.symbol)));
+      // Small delay between batches to avoid hammering Yahoo
+      if (i + batchSize < stale.length) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    logger.info({ staleCount: stale.length }, "Stale stocks refreshed on-demand");
+  } catch (err) {
+    logger.warn({ err }, "On-demand refresh failed");
+  }
 }
 
 function isStale(updatedAt: Date): boolean {

@@ -1,12 +1,13 @@
 import crypto from "crypto";
-import https from "https";
+import tls from "tls";
 import { logger } from "./logger.js";
 import { SocksProxyAgent } from "socks-proxy-agent";
+import { SocksClient } from "socks";
 import WebSocket from "ws";
 
 // ─── Proxy configuration ──────────────────────────────────────────────────────
 
-const PROXY_URL = process.env.SHOONYA_PROXY_URL ?? "socks5://127.0.0.1:8501";
+const PROXY_URL = process.env.SHOONYA_PROXY_URL ?? "socks5://141.148.212.81:8501";
 
 function getProxyAgent(): SocksProxyAgent | undefined {
   if (process.env.SHOONYA_DISABLE_PROXY === "true") return undefined;
@@ -176,7 +177,7 @@ async function connectWs() {
       });
 
       // Wrap the socket with TLS
-      const tlsSocket = https.connect({
+      const tlsSocket = tls.connect({
         socket: socket as any,
         servername: "api.shoonya.com",
       });
@@ -258,7 +259,7 @@ async function resolveToken(nseSymbol: string): Promise<string | null> {
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
-export async function shoonyaLogin(): Promise<{ ok: boolean; error?: string }> {
+export async function shoonyaLogin(): Promise<{ ok: boolean; error?: string | null }> {
   const uid = process.env.SHOONYA_USER_ID;
   const pwd = process.env.SHOONYA_PASSWORD;
   const vc  = process.env.SHOONYA_VENDOR_CODE;
@@ -288,7 +289,7 @@ export async function shoonyaLogin(): Promise<{ ok: boolean; error?: string }> {
       }
 
       state.userId = uid;
-      state.susertoken = resp.susertoken;
+      state.susertoken = resp.susertoken ?? null;
       state.connectedAt = Date.now();
       state.error = null;
       logger.info({ uid }, "Shoonya login OK");
@@ -449,7 +450,7 @@ export async function placeOrder(params: PlaceOrderParams): Promise<{ ok: boolea
   }
 }
 
-export async function modifyOrder(orderId: string, params: Partial<PlaceOrderParams>): Promise<{ ok: boolean; error?: string }> {
+export async function modifyOrder(orderId: string, params: Partial<PlaceOrderParams>): Promise<{ ok: boolean; error?: string | null }> {
   if (!state.susertoken || !state.userId) return { ok: false, error: "Not connected to Shoonya" };
   try {
     const resp = await sPost("ModifyOrder", {
@@ -471,7 +472,7 @@ export async function modifyOrder(orderId: string, params: Partial<PlaceOrderPar
   }
 }
 
-export async function cancelOrder(orderId: string): Promise<{ ok: boolean; error?: string }> {
+export async function cancelOrder(orderId: string): Promise<{ ok: boolean; error?: string | null }> {
   if (!state.susertoken || !state.userId) return { ok: false, error: "Not connected to Shoonya" };
   try {
     const resp = await sPost("CancelOrder", {

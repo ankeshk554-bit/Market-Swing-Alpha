@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 import { searchScrip, getShoonyaStatus } from "../lib/shoonya.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -15,6 +16,7 @@ interface SearchResult {
 
 // GET /api/search?q=tcs&limit=15
 router.get("/search", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const q = ((req.query.q as string) ?? "").trim().toUpperCase();
   const limit = Math.min(parseInt((req.query.limit as string) ?? "15"), 30);
 

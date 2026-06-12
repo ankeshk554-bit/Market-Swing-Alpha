@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { fetchQuote } from "../lib/yahooFetcher.js";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -136,6 +137,7 @@ function computeStats(chain: ChainRow[], spot: number) {
 
 // GET /api/options/chain?symbol=NIFTY&expiry=<unix_timestamp>
 router.get("/options/chain", async (req, res) => {
+  refreshStaleStocks().catch(() => {});
   const sym    = ((req.query.symbol as string) ?? "NIFTY").toUpperCase();
   const expiry = req.query.expiry ? parseInt(req.query.expiry as string, 10) : undefined;
 

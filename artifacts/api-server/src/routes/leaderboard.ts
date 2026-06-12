@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { db, portfolioPositionsTable, signalsTable } from "@workspace/db";
 import { eq, inArray } from "drizzle-orm";
+import { refreshStaleStocks } from "../lib/dataRefresher.js";
 
 const router = Router();
 
@@ -103,6 +104,7 @@ function simulateCapital(startingCapital: number, stats: {
 
 // GET /api/leaderboard
 router.get("/leaderboard", async (_req, res) => {
+  refreshStaleStocks().catch(() => {});
   const STARTING_CAPITAL = 1_000_000;
 
   // Pull real virtual portfolio closed positions

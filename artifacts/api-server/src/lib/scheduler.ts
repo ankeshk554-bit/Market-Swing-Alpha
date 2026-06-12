@@ -2,7 +2,7 @@ import { db, stocksTable, signalsTable, priceAlertsTable } from "@workspace/db";
 import { autoEnterPositions, checkAndExitPositions } from "./portfolioEngine.js";
 import { eq, and } from "drizzle-orm";
 import { STOCK_UNIVERSE } from "./stockUniverse.js";
-import { refreshStockData } from "./dataRefresher.js";
+import { refreshStockData, refreshStockQuotes } from "./dataRefresher.js";
 import { broadcastEvent } from "./sseManager.js";
 import { logger } from "./logger.js";
 import { startAutoTradeScheduler, resetDailyTradeCounts } from "./autoTradeEngine.js";
@@ -61,10 +61,13 @@ export function getMarketStatus(): {
 }
 
 let schedulerInterval: ReturnType<typeof setInterval> | null = null;
+let fastRefreshInterval: ReturnType<typeof setInterval> | null = null;
 let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
 let wasMarketOpen = false;
 let lastRefreshAt: Date | null = null;
+let lastQuoteRefreshAt: Date | null = null;
 let lastDailyResetDate: string | null = null;
+const FAST_REFRESH_INTERVAL_MS = 30_000;
 
 async function runRefreshCycle(): Promise<void> {
   if (!isMarketOpen()) {
@@ -233,7 +236,7 @@ export function startScheduler(): void {
     }));
   });
 
-  // Main refresh every 30 minutes
+  // Main refresh every 30 minutes (deep: indicators + signals + full recalc)
   schedulerInterval = setInterval(async () => {
     const nowOpen = isMarketOpen();
     const nowIST = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
@@ -256,6 +259,32 @@ export function startScheduler(): void {
     await runRefreshCycle();
   }, 30 * 60 * 1000);
 
+  // Fast quote refresh every 30 seconds during market hours —
+  // only updates price/change/volume, not indicators/signals.
+  fastRefreshInterval = setInterval(async () => {
+    if (!isMarketOpen()) return;
+    const start = Date.now();
+    let refreshed = 0;
+    for (const stock of STOCK_UNIVERSE) {
+      try {
+        await refreshStockQuotes(stock.symbol);
+        refreshed++;
+      } catch {
+        // swallow per-symbol errors — quotes can be flaky
+      }
+      await new Promise(r => setTimeout(r, 50));
+    }
+    lastQuoteRefreshAt = new Date();
+    broadcastEvent({
+      type: "quote_refresh",
+      data: {
+        refreshedCount: refreshed,
+        durationMs: Date.now() - start,
+        timestamp: lastQuoteRefreshAt.toISOString(),
+      },
+    });
+  }, FAST_REFRESH_INTERVAL_MS);
+
   // Heartbeat every 30 seconds so clients know the stream is alive
   heartbeatInterval = setInterval(() => {
     const status = getMarketStatus();
@@ -264,6 +293,7 @@ export function startScheduler(): void {
       data: {
         ...status,
         lastRefreshAt: lastRefreshAt?.toISOString() ?? null,
+        lastQuoteRefreshAt: lastQuoteRefreshAt?.toISOString() ?? null,
         timestamp: new Date().toISOString(),
       },
     });
@@ -275,6 +305,10 @@ export function stopScheduler(): void {
     clearInterval(schedulerInterval);
     schedulerInterval = null;
   }
+  if (fastRefreshInterval) {
+    clearInterval(fastRefreshInterval);
+    fastRefreshInterval = null;
+  }
   if (heartbeatInterval) {
     clearInterval(heartbeatInterval);
     heartbeatInterval = null;
@@ -283,6 +317,10 @@ export function stopScheduler(): void {
 
 export function getLastRefreshAt(): Date | null {
   return lastRefreshAt;
+}
+
+export function getLastQuoteRefreshAt(): Date | null {
+  return lastQuoteRefreshAt;
 }
 
 // ─── Broker auto-reconnect ────────────────────────────────────────────────────
