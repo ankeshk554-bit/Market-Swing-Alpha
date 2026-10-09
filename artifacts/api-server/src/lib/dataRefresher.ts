@@ -5,6 +5,7 @@ import { fetchQuote, fetchHistoricalBars } from "./yahooFetcher.js";
 import { computeAllIndicators } from "./indicators.js";
 import { detectSignals } from "./signalDetector.js";
 import { logger } from "./logger.js";
+import { getFyersQuote } from "./fyers.js";
 
 // Cache TTL in ms: 30 minutes for deep cached data (indicators + signals)
 const CACHE_TTL_MS = 30 * 60 * 1000;
@@ -29,10 +30,12 @@ export async function refreshStockData(symbol: string): Promise<void> {
     const primarySignal = detectedSignals[0] ?? null;
 
     // Upsert stock
-    const currentPrice = quote?.regularMarketPrice ?? bars[bars.length - 1].close;
-    const prevClose = bars[bars.length - 2]?.close ?? currentPrice;
-    const change = quote?.regularMarketChange ?? (currentPrice - prevClose);
-    const changePct = quote?.regularMarketChangePercent ?? ((change / prevClose) * 100);
+    const liveQuote = getFyersQuote(symbol);
+    const currentPrice = liveQuote?.lp ?? quote?.regularMarketPrice ?? bars[bars.length - 1].close;
+    const prevClose = liveQuote?.pc ?? bars[bars.length - 2]?.close ?? currentPrice;
+    const change = liveQuote?.ch ?? quote?.regularMarketChange ?? (currentPrice - prevClose);
+    const changePct = liveQuote?.chp ?? quote?.regularMarketChangePercent ?? ((change / prevClose) * 100);
+    const volume = liveQuote?.v ?? quote?.regularMarketVolume ?? bars[bars.length - 1].volume;
 
     await db.insert(stocksTable).values({
       symbol: stockInfo.symbol,
@@ -42,7 +45,7 @@ export async function refreshStockData(symbol: string): Promise<void> {
       currentPrice,
       change: parseFloat(change.toFixed(2)),
       changePct: parseFloat(changePct.toFixed(2)),
-      volume: quote?.regularMarketVolume ?? bars[bars.length - 1].volume,
+      volume,
       marketCap: quote?.marketCap ?? null,
       high52w: quote?.fiftyTwoWeekHigh ?? null,
       low52w: quote?.fiftyTwoWeekLow ?? null,
@@ -70,7 +73,7 @@ export async function refreshStockData(symbol: string): Promise<void> {
         currentPrice,
         change: parseFloat(change.toFixed(2)),
         changePct: parseFloat(changePct.toFixed(2)),
-        volume: quote?.regularMarketVolume ?? bars[bars.length - 1].volume,
+        volume,
         marketCap: quote?.marketCap ?? null,
         high52w: quote?.fiftyTwoWeekHigh ?? null,
         low52w: quote?.fiftyTwoWeekLow ?? null,
@@ -149,6 +152,10 @@ export async function refreshStockQuotes(symbol: string): Promise<void> {
   if (!stockInfo) return;
 
   try {
+    // FYERS WebSocket ticks are already persisted as they arrive. Avoid replacing
+    // a fresh live quote with a slower third-party polling quote.
+    if (getFyersQuote(symbol)) return;
+
     const quote = await fetchQuote(stockInfo.yahooSymbol);
     if (!quote || !quote.regularMarketPrice) return;
 

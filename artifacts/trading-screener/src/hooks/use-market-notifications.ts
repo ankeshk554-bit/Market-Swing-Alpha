@@ -126,6 +126,15 @@ export function useMarketNotifications() {
       } catch { /* ignore */ }
     });
 
+    es.addEventListener("quote_refresh", () => {
+      // FYERS batches incoming WebSocket ticks into this event so market views
+      // stay current without each page maintaining a separate poll timer.
+      queryClient.invalidateQueries({ queryKey: ["/api/stocks"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/signals"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/market/overview"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/watchlist"] });
+    });
+
     es.addEventListener("signal", (e: MessageEvent) => {
       try {
         const sig = JSON.parse(e.data) as NewSignal;

@@ -34,6 +34,18 @@ interface SettingsResponse {
   nextAutoReconnect: string | null;
 }
 
+interface FyersSettingsResponse {
+  redirectUri: string;
+  status: {
+    configured: boolean;
+    authorized: boolean;
+    connected: boolean;
+    wsReady: boolean;
+    connectedAt: number | null;
+    error: string | null;
+  };
+}
+
 interface SaveResponse {
   ok: boolean;
   message: string;
@@ -133,6 +145,17 @@ export default function Settings() {
   });
   const [visible, setVisible] = useState<Record<string, boolean>>({});
 
+  const fyersQuery = useQuery<FyersSettingsResponse>({
+    queryKey: ["settings-fyers"],
+    queryFn: async () => {
+      const r = await fetch(`${BASE}/api/settings/fyers`);
+      if (!r.ok) throw new Error("Failed to load FYERS settings");
+      return r.json();
+    },
+    refetchInterval: 10_000,
+    staleTime: 5_000,
+  });
+
   const { data, isLoading, refetch } = useQuery<SettingsResponse>({
     queryKey: ["settings-shoonya"],
     queryFn: async () => {
@@ -189,6 +212,19 @@ export default function Settings() {
     onError: (err) => toast.error(err.message),
   });
 
+  const disconnectFyers = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(`${BASE}/api/settings/fyers`, { method: "DELETE" });
+      if (!r.ok) throw new Error("Failed to disconnect FYERS");
+      return r.json();
+    },
+    onSuccess: () => {
+      toast.success("FYERS disconnected");
+      qc.invalidateQueries({ queryKey: ["settings-fyers"] });
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const missing = FIELDS.filter(f => !form[f.key]?.trim());
@@ -214,9 +250,102 @@ export default function Settings() {
           <Settings2 className="h-6 w-6" /> Settings
         </h1>
         <p className="text-muted-foreground mt-1">
-          Configure your Shoonya / Finvasia broker credentials for live data and order placement.
+          Manage live market data and your Shoonya / Finvasia trading connection.
         </p>
       </div>
+
+      <Card className={`border ${
+        fyersQuery.data?.status.connected
+          ? "border-emerald-500/30 bg-emerald-950/20"
+          : "border-border"
+      }`}>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-sm flex items-center gap-2">
+            {fyersQuery.data?.status.connected
+              ? <><Wifi className="h-4 w-4 text-emerald-400" /><span className="text-emerald-300">FYERS live market data connected</span></>
+              : <><WifiOff className="h-4 w-4 text-muted-foreground" /><span>FYERS live market data</span></>
+            }
+            <Badge
+              variant="secondary"
+              className={`ml-auto ${fyersQuery.data?.status.connected ? "bg-emerald-500/15 text-emerald-300" : ""}`}
+            >
+              {fyersQuery.data?.status.connected
+                ? "Live"
+                : fyersQuery.data?.status.authorized
+                ? "Authorized · connecting"
+                : fyersQuery.data?.status.configured
+                ? "Ready to connect"
+                : "Credentials missing"}
+            </Badge>
+          </CardTitle>
+          <CardDescription>
+            Connect your FYERS account to stream live NSE quotes. This is market-data access only; order placement remains with Shoonya.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="pt-0 space-y-4">
+          <div className="rounded-md border bg-muted/20 p-3 space-y-2">
+            <p className="text-xs text-muted-foreground">
+              Register this callback URL in your FYERS API app before authorizing:
+            </p>
+            <code className="block break-all rounded bg-background px-2 py-1.5 text-xs">
+              {fyersQuery.data?.redirectUri ?? "Loading callback URL…"}
+            </code>
+            <p className="text-xs text-muted-foreground">
+              FYERS market-data APIs and the live data stream do not require a static IP. FYERS requires one only for order placement.
+            </p>
+          </div>
+
+          {fyersQuery.data?.status.connectedAt && (
+            <p className="text-xs text-muted-foreground">
+              Live stream connected since{" "}
+              {new Date(fyersQuery.data.status.connectedAt).toLocaleTimeString("en-IN", {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </p>
+          )}
+          {fyersQuery.data?.status.error && (
+            <Alert className="border-amber-500/30 bg-amber-500/10">
+              <AlertTriangle className="h-4 w-4 text-amber-400" />
+              <AlertTitle className="text-amber-300 text-sm">
+                {fyersQuery.data.status.error === "token_expired"
+                  ? "FYERS authorization expired"
+                  : "FYERS connection needs attention"}
+              </AlertTitle>
+              <AlertDescription className="text-xs text-muted-foreground">
+                Reconnect your FYERS account to resume live market updates.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              onClick={() => window.location.assign(`${BASE}/api/settings/fyers/authorize`)}
+              disabled={!fyersQuery.data?.status.configured || disconnectFyers.isPending}
+              className="gap-2"
+            >
+              {fyersQuery.data?.status.connected ? "Reconnect FYERS" : "Connect FYERS"}
+            </Button>
+            {fyersQuery.data?.status.authorized && (
+              <Button
+                variant="outline"
+                onClick={() => disconnectFyers.mutate()}
+                disabled={disconnectFyers.isPending}
+              >
+                {disconnectFyers.isPending ? "Disconnecting…" : "Disconnect"}
+              </Button>
+            )}
+            {!fyersQuery.data?.status.configured && (
+              <span className="text-xs text-muted-foreground">
+                Add FYERS_APP_ID and FYERS_APP_SECRET in Replit Secrets.
+              </span>
+            )}
+            {fyersQuery.isError && (
+              <span className="text-xs text-rose-400">Could not load FYERS connection status.</span>
+            )}
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Connection status card */}
       <Card className={`border ${

@@ -6,6 +6,7 @@ import {
 } from "../lib/shoonya.js";
 import { z } from "zod/v4";
 import { refreshStaleStocks } from "../lib/dataRefresher.js";
+import { getFyersQuote, getFyersStatus, subscribeFyersLive } from "../lib/fyers.js";
 
 const router = Router();
 
@@ -25,9 +26,14 @@ router.post("/live/connect", async (_req, res) => {
 router.get("/live/quote/:symbol", async (req, res) => {
   refreshStaleStocks().catch(() => {});
   const symbol = (req.params.symbol ?? "").toUpperCase();
+  const fyersQuote = getFyersQuote(symbol);
+  if (fyersQuote) {
+    res.json(fyersQuote);
+    return;
+  }
   const quote = await getRestQuote(symbol);
   if (!quote) {
-    res.status(503).json({ error: "Quote unavailable — check Shoonya connection" });
+    res.status(503).json({ error: "Quote unavailable — check the configured market-data connection" });
     return;
   }
   res.json(quote);
@@ -50,15 +56,25 @@ router.get("/live/stream", async (req, res) => {
   };
 
   // Immediately send current connection status
-  send({ type: "status", ...getShoonyaStatus() });
+  send({ type: "status", fyers: getFyersStatus(), shoonya: getShoonyaStatus() });
 
   const unsubFns: (() => void)[] = [];
+  const fyersConnected = getFyersStatus().connected;
+  const shoonyaConnected = getShoonyaStatus().connected;
 
   for (const sym of symbols) {
-    const unsub = await subscribeLive(sym, (quote) => {
-      send({ type: "quote", ...quote });
-    });
-    unsubFns.push(unsub);
+    if (fyersConnected) {
+      const fyersUnsub = subscribeFyersLive(sym, (quote) => {
+        send({ type: "quote", provider: "fyers", ...quote });
+      });
+      if (fyersUnsub) unsubFns.push(fyersUnsub);
+    }
+    if (shoonyaConnected) {
+      const shoonyaUnsub = await subscribeLive(sym, (quote) => {
+        if (!getFyersStatus().connected) send({ type: "quote", provider: "shoonya", ...quote });
+      });
+      unsubFns.push(shoonyaUnsub);
+    }
   }
 
   // Keepalive ping every 15 s
