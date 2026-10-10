@@ -25,7 +25,17 @@ Two-tier refresh strategy:
 
 ## Batching
 
-`refreshStaleStocks()` refreshes in parallel batches of 8 stocks with 200ms inter-batch delays to avoid Yahoo Finance rate-limiting.
+`refreshStaleStocks()` refreshes in parallel batches of 8 stocks with 200ms inter-batch delays. Yahoo remains the daily-history source; when FYERS is configured, live quote refreshes use FYERS and do not fall back to Yahoo or Shoonya.
+
+## FYERS Quote Source
+
+Once FYERS is configured, treat it as the authoritative source for live market quotes. If its authorization expires or its quote stream is unavailable, show an offline/reconnect state instead of silently substituting Yahoo or Shoonya. Yahoo remains available for historical bars and when FYERS has not been configured.
+
+FYERS access tokens can expire and require the user to reconnect through Settings; the app ID and secret alone cannot renew an expired user authorization.
+
+**Why:** Different providers returned visibly different Nifty values, and FYERS authorization expired after the previous successful connection.
+
+**How to apply:** Gate live quote fallbacks on FYERS being unconfigured, and direct `token_expired` users to the FYERS reconnect flow.
 
 ## Route Coverage
 

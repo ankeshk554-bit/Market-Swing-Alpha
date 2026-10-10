@@ -774,23 +774,34 @@ export default function StockDetail() {
     staleTime: 10 * 60 * 1000,
   });
 
-  // ── Shoonya live price ─────────────────────────────────────────────────────
-  const { data: liveStatus } = useQuery<{ connected: boolean; wsReady: boolean }>({
+  // ── Broker live price status ───────────────────────────────────────────────
+  const { data: liveStatus } = useQuery<{
+    connected: boolean;
+    wsReady: boolean;
+    fyers?: { authorized: boolean; connected: boolean; wsReady: boolean };
+  }>({
     queryKey: ["live-status"],
     queryFn: async () => { const r = await fetch(`${BASE}/api/live/status`); return r.json(); },
     refetchInterval: 30_000, staleTime: 10_000,
   });
 
-  const isLive = !!(liveStatus?.connected && liveStatus?.wsReady);
+  const isLive = liveStatus?.fyers?.authorized
+    ? Boolean(liveStatus.fyers.connected && liveStatus.fyers.wsReady)
+    : Boolean(liveStatus?.connected && liveStatus?.wsReady);
+  const hasMarketData = Boolean(liveStatus?.fyers?.authorized || isLive);
 
-  const { data: liveQuote } = useQuery<{ lp: number; h: number; l: number; o: number; c: number; v: number; pc: number }>({
+  const { data: liveQuote } = useQuery<{
+    lp: number; h: number | null; l: number | null; o: number | null;
+    c: number | null; v: number | null; pc: number | null; ch: number | null;
+    chp: number | null; provider?: string; isLive?: boolean;
+  }>({
     queryKey: ["live-quote", symbol],
     queryFn: async () => {
       const r = await fetch(`${BASE}/api/live/quote/${symbol}`);
       if (!r.ok) throw new Error("no quote");
       return r.json();
     },
-    enabled: !!symbol && isLive,
+    enabled: !!symbol && hasMarketData,
     refetchInterval: 5_000,
     staleTime: 4_000,
   });
@@ -932,27 +943,31 @@ export default function StockDetail() {
               <div className="text-3xl font-bold font-mono">
                 ₹{liveQuote ? liveQuote.lp.toFixed(2) : stock.currentPrice.toFixed(2)}
               </div>
-              {isLive ? (
+              {isLive && liveQuote?.isLive !== false ? (
                 <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-400 bg-emerald-950/50 border border-emerald-500/30 px-1.5 py-0.5 rounded-full">
                   <span className="animate-pulse h-1.5 w-1.5 bg-emerald-400 rounded-full inline-block" />
-                  LIVE
+                  {liveQuote?.provider === "fyers" ? "FYERS LIVE" : "LIVE"}
+                </span>
+              ) : liveQuote?.provider === "fyers" ? (
+                <span className="text-[10px] font-semibold text-amber-400 bg-amber-950/40 border border-amber-500/30 px-1.5 py-0.5 rounded-full">
+                  LAST FYERS
                 </span>
               ) : (
-                <span title="Connect Shoonya for live prices" className="text-[10px] text-muted-foreground/40 flex items-center gap-0.5">
+                <span title="Connect FYERS for live prices" className="text-[10px] text-muted-foreground/40 flex items-center gap-0.5">
                   <WifiOff className="h-3 w-3" />
                 </span>
               )}
             </div>
             <PriceChange
-              change={liveQuote ? liveQuote.lp - liveQuote.c : stock.change}
-              changePct={liveQuote ? liveQuote.pc : stock.changePct}
+              change={liveQuote?.ch ?? (liveQuote?.c !== null && liveQuote?.c !== undefined ? liveQuote.lp - liveQuote.c : stock.change)}
+              changePct={liveQuote?.chp ?? stock.changePct}
               className="justify-end text-lg"
             />
             {liveQuote && (
               <div className="flex gap-3 text-[11px] text-muted-foreground justify-end mt-0.5">
-                <span>O: ₹{liveQuote.o.toFixed(2)}</span>
-                <span className="text-emerald-400/80">H: ₹{liveQuote.h.toFixed(2)}</span>
-                <span className="text-rose-400/80">L: ₹{liveQuote.l.toFixed(2)}</span>
+                {liveQuote.o !== null && <span>O: ₹{liveQuote.o.toFixed(2)}</span>}
+                {liveQuote.h !== null && <span className="text-emerald-400/80">H: ₹{liveQuote.h.toFixed(2)}</span>}
+                {liveQuote.l !== null && <span className="text-rose-400/80">L: ₹{liveQuote.l.toFixed(2)}</span>}
               </div>
             )}
           </div>

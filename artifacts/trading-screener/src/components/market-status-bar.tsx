@@ -28,17 +28,25 @@ function formatCountdown(secs: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-interface ShoonyaStatus {
+interface LiveStatus {
+  configured: boolean;
   connected: boolean;
   userId: string | null;
   error: string | null;
+  fyers?: {
+    configured: boolean;
+    authorized: boolean;
+    connected: boolean;
+    wsReady: boolean;
+    error: string | null;
+  };
 }
 
 export function MarketStatusBar({ marketStatus, notifPermission, onRequestPermission }: MarketStatusBarProps) {
   const qc = useQueryClient();
   const [countdown, setCountdown] = useState(RECONNECT_SECS);
 
-  const { data: shoonyaStatus } = useQuery<ShoonyaStatus>({
+  const { data: liveStatus } = useQuery<LiveStatus>({
     queryKey: ["shoonya-status"],
     queryFn: async () => {
       const r = await fetch(`${BASE}/api/live/status`);
@@ -67,7 +75,8 @@ export function MarketStatusBar({ marketStatus, notifPermission, onRequestPermis
 
   // Auto-reconnect countdown when disconnected
   useEffect(() => {
-    if (shoonyaStatus?.connected) { setCountdown(RECONNECT_SECS); return; }
+    if (liveStatus?.connected) { setCountdown(RECONNECT_SECS); return; }
+    if (!liveStatus || !liveStatus.configured || liveStatus.error === "credentials_missing") return;
     if (reconnect.isPending) return;
 
     const interval = setInterval(() => {
@@ -80,9 +89,12 @@ export function MarketStatusBar({ marketStatus, notifPermission, onRequestPermis
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [shoonyaStatus?.connected, reconnect.isPending]);
+  }, [liveStatus?.connected, liveStatus?.error, reconnect.isPending]);
 
-  const connected = shoonyaStatus?.connected ?? false;
+  const shoonyaConnected = liveStatus?.connected ?? false;
+  const fyersConnected = Boolean(liveStatus?.fyers?.connected && liveStatus.fyers.wsReady);
+  const fyersAuthorized = Boolean(liveStatus?.fyers?.authorized);
+  const fyersExpired = liveStatus?.fyers?.error === "token_expired";
 
   return (
     <div className="h-8 px-4 flex items-center gap-3 border-b bg-card/50 text-xs text-muted-foreground shrink-0 overflow-x-auto">
@@ -120,36 +132,69 @@ export function MarketStatusBar({ marketStatus, notifPermission, onRequestPermis
       {/* Spacer */}
       <div className="flex-1" />
 
-      {/* ── Shoonya connection status ────────────────────────────────── */}
-      {shoonyaStatus !== undefined && (
+      {/* ── Market-data provider and order broker status ──────────────── */}
+      {liveStatus !== undefined && (
         <div className="flex items-center gap-1.5 shrink-0">
-          {connected ? (
+          {fyersConnected ? (
+            <>
+              <Wifi className="h-3 w-3 text-emerald-400" />
+              <span className="text-emerald-400 font-medium">FYERS live data</span>
+            </>
+          ) : fyersExpired ? (
+            <>
+              <WifiOff className="h-3 w-3 text-amber-400" />
+              <span className="text-amber-400">FYERS session expired</span>
+              <a
+                href={`${BASE}/settings`}
+                className="ml-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-500/30 transition-colors"
+              >
+                Reconnect
+              </a>
+            </>
+          ) : fyersAuthorized ? (
+            <>
+              <WifiOff className="h-3 w-3 text-amber-400" />
+              <span className="text-amber-400">FYERS reconnecting</span>
+            </>
+          ) : shoonyaConnected ? (
             <>
               <Wifi className="h-3 w-3 text-emerald-400" />
               <span className="text-emerald-400 font-medium">
-                Live{shoonyaStatus.userId ? ` · ${shoonyaStatus.userId}` : ""}
+                Shoonya live{liveStatus.userId ? ` · ${liveStatus.userId}` : ""}
               </span>
             </>
           ) : (
             <>
               <WifiOff className="h-3 w-3 text-amber-400" />
-              <span className="text-amber-400">Broker offline</span>
-              <button
-                onClick={() => { reconnect.mutate(); setCountdown(RECONNECT_SECS); }}
-                disabled={reconnect.isPending}
-                className="flex items-center gap-0.5 ml-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-500/30 transition-colors disabled:opacity-50"
-                title="Reconnect now"
-              >
-                {reconnect.isPending
-                  ? <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                  : <RotateCcw className="h-2.5 w-2.5" />
-                }
-                <span className="font-medium">Re-login</span>
-              </button>
-              {!reconnect.isPending && (
-                <span className="text-muted-foreground/60 font-mono text-[10px]" title="Auto-retry countdown">
-                  {formatCountdown(countdown)}
-                </span>
+              <span className="text-amber-400">Market data offline</span>
+            </>
+          )}
+          {!shoonyaConnected && (
+            <>
+              <span className="text-muted-foreground/40 mx-0.5">|</span>
+              <span className="text-muted-foreground">
+                {liveStatus.configured ? "Shoonya orders offline" : "Shoonya orders not configured"}
+              </span>
+              {liveStatus.configured && liveStatus.error !== "credentials_missing" && (
+                <>
+                  <button
+                    onClick={() => { reconnect.mutate(); setCountdown(RECONNECT_SECS); }}
+                    disabled={reconnect.isPending}
+                    className="flex items-center gap-0.5 ml-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-500/30 transition-colors disabled:opacity-50"
+                    title="Reconnect Shoonya orders"
+                  >
+                    {reconnect.isPending
+                      ? <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      : <RotateCcw className="h-2.5 w-2.5" />
+                    }
+                    <span className="font-medium">Re-login</span>
+                  </button>
+                  {!reconnect.isPending && (
+                    <span className="text-muted-foreground/60 font-mono text-[10px]" title="Auto-retry countdown">
+                      {formatCountdown(countdown)}
+                    </span>
+                  )}
+                </>
               )}
             </>
           )}

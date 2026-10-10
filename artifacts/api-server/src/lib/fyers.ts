@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import { db, appSettingsTable, stocksTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { STOCK_UNIVERSE } from "./stockUniverse.js";
+import { INDEX_UNIVERSE, STOCK_UNIVERSE } from "./stockUniverse.js";
 import { logger } from "./logger.js";
 import { broadcastEvent } from "./sseManager.js";
 
@@ -11,12 +11,14 @@ const fyersSdk = require("fyers-api-v3") as {
   fyersModel: new (options?: { path?: string; enableLogging?: boolean }) => {
     setAppId(appId: string): void;
     setRedirectUrl(url: string): void;
+    setAccessToken(token: string): void;
     generateAuthCode(options: { client_id: string; redirect_uri: string; state: string }): string;
     generate_access_token(options: {
       client_id: string;
       secret_key: string;
       auth_code: string;
     }): Promise<{ s?: string; access_token?: string }>;
+    getQuotes(symbols: string[]): Promise<unknown>;
   };
   fyersDataSocket: new (accessToken: string, path?: string, enableLogging?: boolean) => FyersSocket;
 };
@@ -60,6 +62,12 @@ interface FyersPublicStatus {
 
 const ACCESS_TOKEN_SETTING = "FYERS_ACCESS_TOKEN_ENCRYPTED";
 const QUOTE_TTL_MS = 90_000;
+const QUOTE_SNAPSHOT_TTL_MS = 15_000;
+const FYERS_INDEX_SYMBOLS: Record<string, string> = {
+  "^NSEI": "NSE:NIFTY50-INDEX",
+  "^BSESN": "BSE:SENSEX-INDEX",
+  "^NSMIDCP": "NSE:NIFTYMIDCAP100-INDEX",
+};
 const state: {
   accessToken: string | null;
   socket: FyersSocket | null;
@@ -76,8 +84,10 @@ const state: {
 
 const quoteCache = new Map<string, FyersQuote>();
 const quoteSubscribers = new Map<string, Set<(quote: FyersQuote) => void>>();
-const pendingMarketUpdates = new Set<string>();
+const pendingMarketUpdates = new Map<string, FyersQuote>();
 let marketUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+let quoteSnapshotAt = 0;
+let quoteSnapshotInFlight: Promise<void> | null = null;
 
 function getAppId(): string | null {
   return process.env.FYERS_APP_ID?.trim() || null;
@@ -233,9 +243,58 @@ export async function disconnectFyers(): Promise<void> {
 }
 
 export function getFyersQuote(symbol: string): FyersQuote | null {
-  const quote = quoteCache.get(symbol.toUpperCase());
+  const quote = getCachedFyersQuote(symbol);
   if (!quote || Date.now() - quote.ts > QUOTE_TTL_MS) return null;
   return quote;
+}
+
+/** Returns the most recently received FYERS quote, including the last close outside market hours. */
+export function getCachedFyersQuote(symbol: string): FyersQuote | null {
+  return quoteCache.get(symbol.toUpperCase()) ?? null;
+}
+
+/**
+ * Refreshes a small REST snapshot when the WebSocket has not supplied quotes yet.
+ * This seeds the same cache used by live ticks, so dashboard views share one quote.
+ */
+export async function refreshFyersQuoteSnapshot(symbols?: string[]): Promise<void> {
+  const appId = getAppId();
+  if (!state.accessToken || !appId) return;
+  if (quoteSnapshotInFlight) return quoteSnapshotInFlight;
+
+  const internalSymbols = symbols?.length
+    ? symbols
+    : [
+        ...STOCK_UNIVERSE.filter((stock) => stock.exchange === "NSE").map((stock) => stock.symbol),
+        ...INDEX_UNIVERSE.map((index) => index.symbol),
+      ];
+  if (internalSymbols.every((symbol) => getFyersQuote(symbol))) return;
+  if (Date.now() - quoteSnapshotAt < QUOTE_SNAPSHOT_TTL_MS) return;
+
+  const fyersSymbols = [...new Set(internalSymbols.map(toFyersSymbol))];
+
+  const client = makeClient();
+  client.setAppId(appId);
+  client.setAccessToken(state.accessToken);
+
+  quoteSnapshotAt = Date.now();
+  quoteSnapshotInFlight = (async () => {
+    for (let i = 0; i < fyersSymbols.length; i += 50) {
+      const response = await client.getQuotes(fyersSymbols.slice(i, i + 50));
+      for (const item of normalizeMessages(response)) {
+        const quote = parseQuote(item);
+        if (quote) acceptQuote(quote);
+      }
+    }
+  })()
+    .catch(() => {
+      logger.warn("FYERS quote snapshot request failed");
+    })
+    .finally(() => {
+      quoteSnapshotInFlight = null;
+    });
+
+  await quoteSnapshotInFlight;
 }
 
 export function subscribeFyersLive(
@@ -247,6 +306,11 @@ export function subscribeFyersLive(
   const subscribers = quoteSubscribers.get(key) ?? new Set();
   subscribers.add(callback);
   quoteSubscribers.set(key, subscribers);
+  if (state.wsReady && state.socket) {
+    const instrument = toFyersSymbol(key);
+    state.socket.subscribe([instrument], false, 1);
+    state.socket.mode(state.socket.FullMode, 1);
+  }
   return () => {
     subscribers.delete(callback);
     if (subscribers.size === 0) quoteSubscribers.delete(key);
@@ -279,16 +343,16 @@ function startFyersSocket(token: string): void {
           .filter((stock) => stock.exchange === "NSE")
           .map((stock) => `NSE:${stock.symbol}-EQ`),
       );
+      for (const index of INDEX_UNIVERSE) symbols.add(toFyersSymbol(index.symbol));
       for (const symbol of quoteSubscribers.keys()) {
-        if (![...symbols].some((item) => item === `NSE:${symbol}-EQ`)) {
-          symbols.add(`NSE:${symbol}-EQ`);
-        }
+        symbols.add(toFyersSymbol(symbol));
       }
       socket.subscribe([...symbols], false, 1);
       socket.mode(socket.FullMode, 1);
       if (socket.autoReconnect) socket.autoReconnect(6);
       else socket.autoreconnect?.();
       logger.info({ symbols: symbols.size }, "FYERS live market-data stream connected");
+      void refreshFyersQuoteSnapshot();
     });
 
     socket.on("message", handleFyersMessage);
@@ -316,32 +380,36 @@ function handleFyersMessage(message: unknown): void {
   for (const item of normalizeMessages(message)) {
     const quote = parseQuote(item);
     if (!quote) continue;
-
-    quoteCache.set(quote.symbol, quote);
-    queueMarketUpdate(quote.symbol);
-    for (const subscriber of quoteSubscribers.get(quote.symbol) ?? []) {
-      try {
-        subscriber(quote);
-      } catch {
-        // An individual SSE client closing must not affect other subscribers.
-      }
-    }
-    void persistQuote(quote);
+    acceptQuote(quote);
   }
 }
 
-function queueMarketUpdate(symbol: string): void {
-  pendingMarketUpdates.add(symbol);
+function acceptQuote(quote: FyersQuote): void {
+  quoteCache.set(quote.symbol, quote);
+  queueMarketUpdate(quote);
+  for (const subscriber of quoteSubscribers.get(quote.symbol) ?? []) {
+    try {
+      subscriber(quote);
+    } catch {
+      // An individual SSE client closing must not affect other subscribers.
+    }
+  }
+  void persistQuote(quote);
+}
+
+function queueMarketUpdate(quote: FyersQuote): void {
+  pendingMarketUpdates.set(quote.symbol, quote);
   if (marketUpdateTimer) return;
   marketUpdateTimer = setTimeout(() => {
-    const symbols = [...pendingMarketUpdates];
+    const quotes = [...pendingMarketUpdates.values()];
     pendingMarketUpdates.clear();
     marketUpdateTimer = null;
     broadcastEvent({
       type: "quote_refresh",
       data: {
         provider: "fyers",
-        symbols,
+        symbols: quotes.map((quote) => quote.symbol),
+        quotes,
         timestamp: new Date().toISOString(),
       },
     });
@@ -373,30 +441,41 @@ function asNumber(value: unknown): number | null {
 }
 
 function parseQuote(item: Record<string, unknown>): FyersQuote | null {
-  const rawSymbol = String(item.symbol ?? item.n ?? "");
-  const [exchange, instrument = ""] = rawSymbol.toUpperCase().split(":");
-  const symbol = instrument.replace(/-EQ$/, "");
-  const lp = asNumber(item.ltp ?? item.lp);
+  const values = isRecord(item.v) ? item.v : item;
+  const rawSymbol = String(item.symbol ?? item.n ?? values.symbol ?? "");
+  const normalizedFyersSymbol = rawSymbol.toUpperCase();
+  const [exchange, instrument = ""] = normalizedFyersSymbol.split(":");
+  const symbol = Object.entries(FYERS_INDEX_SYMBOLS)
+    .find(([, fyersSymbol]) => fyersSymbol === normalizedFyersSymbol)?.[0]
+    ?? instrument.replace(/-EQ$/, "");
+  const lp = asNumber(values.ltp ?? values.lp);
   if (!exchange || !symbol || lp === null || lp <= 0) return null;
 
-  const pc = asNumber(item.prev_close_price ?? item.prevClosePrice ?? item.pc ?? item.c);
-  const ch = asNumber(item.ch ?? item.change) ?? (pc === null ? null : lp - pc);
-  const chp = asNumber(item.chp ?? item.change_pct) ??
+  const pc = asNumber(values.prev_close_price ?? values.prevClosePrice ?? values.pc ?? values.c);
+  const ch = asNumber(values.ch ?? values.change) ?? (pc === null ? null : lp - pc);
+  const chp = asNumber(values.chp ?? values.change_pct) ??
     (pc === null || pc === 0 || ch === null ? null : (ch / pc) * 100);
   return {
     symbol,
     exchange,
     lp,
-    h: asNumber(item.high_price ?? item.h),
-    l: asNumber(item.low_price ?? item.lo ?? item.l),
-    o: asNumber(item.open_price ?? item.o),
-    c: asNumber(item.prev_close_price ?? item.c),
-    v: asNumber(item.vol_traded_today ?? item.v),
+    h: asNumber(values.high_price ?? values.h),
+    l: asNumber(values.low_price ?? values.lo ?? values.l),
+    o: asNumber(values.open_price ?? values.o),
+    c: asNumber(values.prev_close_price ?? values.c),
+    v: asNumber(values.vol_traded_today ?? values.v),
     pc,
     ch,
     chp,
     ts: Date.now(),
   };
+}
+
+function toFyersSymbol(symbol: string): string {
+  const normalized = symbol.toUpperCase();
+  const indexSymbol = FYERS_INDEX_SYMBOLS[normalized];
+  if (indexSymbol) return indexSymbol;
+  return `NSE:${normalized}-EQ`;
 }
 
 async function persistQuote(quote: FyersQuote): Promise<void> {

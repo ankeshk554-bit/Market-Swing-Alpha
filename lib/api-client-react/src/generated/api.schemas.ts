@@ -217,12 +217,15 @@ export interface AddToWatchlistBody {
 }
 
 export interface MarketIndex {
+  symbol: string;
   name: string;
   value: number;
   change: number;
   changePct: number;
   high: number;
   low: number;
+  source?: string;
+  asOf?: string;
 }
 
 export interface TopMover {

@@ -32,6 +32,61 @@ export interface AutoTradeTriggerEvent {
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
+interface LiveQuoteTick {
+  symbol: string;
+  lp: number;
+  h: number | null;
+  l: number | null;
+  o: number | null;
+  c: number | null;
+  v: number | null;
+  pc: number | null;
+  ch: number | null;
+  chp: number | null;
+  ts: number;
+}
+
+function applyLiveQuote(value: unknown, quote: LiveQuoteTick): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => applyLiveQuote(item, quote));
+  }
+  if (!value || typeof value !== "object") return value;
+
+  const record = value as Record<string, unknown>;
+  const updated: Record<string, unknown> = { ...record };
+  const matches = typeof record.symbol === "string" &&
+    record.symbol.toUpperCase() === quote.symbol.toUpperCase();
+
+  if (matches) {
+    if ("currentPrice" in record) updated.currentPrice = quote.lp;
+    if ("value" in record) updated.value = quote.lp;
+    if ("price" in record) updated.price = quote.lp;
+    if ("lp" in record) updated.lp = quote.lp;
+    if ("ltp" in record) updated.ltp = quote.lp;
+    if ("change" in record && quote.ch !== null) updated.change = quote.ch;
+    if ("changePct" in record && quote.chp !== null) updated.changePct = quote.chp;
+    if ("changePercent" in record && quote.chp !== null) updated.changePercent = quote.chp;
+    if ("volume" in record && quote.v !== null) updated.volume = quote.v;
+    if ("v" in record && quote.v !== null) updated.v = quote.v;
+    if ("high" in record && quote.h !== null) updated.high = quote.h;
+    if ("low" in record && quote.l !== null) updated.low = quote.l;
+    if ("h" in record && quote.h !== null) updated.h = quote.h;
+    if ("l" in record && quote.l !== null) updated.l = quote.l;
+    if ("open" in record && quote.o !== null) updated.open = quote.o;
+    if ("o" in record && quote.o !== null) updated.o = quote.o;
+    if ("previousClose" in record && quote.pc !== null) updated.previousClose = quote.pc;
+    if ("source" in record) updated.source = "FYERS";
+    if ("asOf" in record) updated.asOf = new Date(quote.ts).toISOString();
+  }
+
+  for (const [key, child] of Object.entries(updated)) {
+    if (child && typeof child === "object") {
+      updated[key] = applyLiveQuote(child, quote);
+    }
+  }
+  return updated;
+}
+
 export function useMarketNotifications() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -126,9 +181,23 @@ export function useMarketNotifications() {
       } catch { /* ignore */ }
     });
 
-    es.addEventListener("quote_refresh", () => {
-      // FYERS batches incoming WebSocket ticks into this event so market views
-      // stay current without each page maintaining a separate poll timer.
+    es.addEventListener("quote_refresh", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as { provider?: string; quotes?: LiveQuoteTick[] };
+        if (data.provider === "fyers" && data.quotes?.length) {
+          // Apply tick data directly to cached API responses instead of polling
+          // every endpoint for every WebSocket batch.
+          for (const query of queryClient.getQueryCache().getAll()) {
+            if (query.state.data === undefined) continue;
+            queryClient.setQueryData(query.queryKey, (current: unknown) =>
+              data.quotes!.reduce((next, quote) => applyLiveQuote(next, quote), current)
+            );
+          }
+          return;
+        }
+      } catch { /* legacy quote-refresh events below still refresh from API */ }
+
+      // Older scheduled quote-refresh events carry no quote values.
       queryClient.invalidateQueries({ queryKey: ["/api/stocks"] });
       queryClient.invalidateQueries({ queryKey: ["/api/signals"] });
       queryClient.invalidateQueries({ queryKey: ["/api/market/overview"] });

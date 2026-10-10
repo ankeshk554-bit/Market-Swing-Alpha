@@ -4,6 +4,11 @@ import { desc, asc, eq } from "drizzle-orm";
 import { fetchQuote, fetchHistoricalBars } from "../lib/yahooFetcher.js";
 import { INDEX_UNIVERSE, STOCK_UNIVERSE } from "../lib/stockUniverse.js";
 import { refreshStaleStocks } from "../lib/dataRefresher.js";
+import {
+  getCachedFyersQuote,
+  getFyersStatus,
+  refreshFyersQuoteSnapshot,
+} from "../lib/fyers.js";
 
 const router = Router();
 
@@ -13,17 +18,46 @@ router.get("/market/overview", async (req, res) => {
   refreshStaleStocks().catch(() => {});
 
   // Fetch indices
+  const fyersStatus = getFyersStatus();
+  const fyersConfigured = fyersStatus.configured;
+  const fyersAuthorized = fyersStatus.authorized;
+  if (fyersAuthorized) {
+    await refreshFyersQuoteSnapshot(INDEX_UNIVERSE.map((index) => index.symbol));
+  }
   const indices = await Promise.all(
     INDEX_UNIVERSE.map(async idx => {
+      const fyersQuote = getCachedFyersQuote(idx.symbol);
+      if (fyersQuote) {
+        const value = fyersQuote.lp;
+        const change = fyersQuote.ch ?? (fyersQuote.pc === null ? 0 : value - fyersQuote.pc);
+        const changePct = fyersQuote.chp ??
+          (fyersQuote.pc ? (change / fyersQuote.pc) * 100 : 0);
+        return {
+          symbol: idx.symbol,
+          name: idx.name,
+          value: parseFloat(value.toFixed(2)),
+          change: parseFloat(change.toFixed(2)),
+          changePct: parseFloat(changePct.toFixed(2)),
+          high: fyersQuote.h ?? value * 1.005,
+          low: fyersQuote.l ?? value * 0.995,
+          source: "FYERS",
+          asOf: new Date(fyersQuote.ts).toISOString(),
+        };
+      }
+      if (fyersConfigured) return null;
+
       const q = await fetchQuote(idx.yahooSymbol);
       if (!q) return null;
       return {
+        symbol: idx.symbol,
         name: idx.name,
         value: parseFloat(q.regularMarketPrice.toFixed(2)),
         change: parseFloat(q.regularMarketChange.toFixed(2)),
         changePct: parseFloat(q.regularMarketChangePercent.toFixed(2)),
         high: q.regularMarketPrice * 1.005, // approximate since not always available
         low: q.regularMarketPrice * 0.995,
+        source: "Yahoo Finance",
+        asOf: new Date().toISOString(),
       };
     })
   );
@@ -148,7 +182,21 @@ router.get("/market/regime", async (_req, res) => {
       return;
     }
     const closes: number[] = bars.map((b: { close: number }) => b.close);
-    const price = closes[closes.length - 1];
+    const fyersStatus = getFyersStatus();
+    const fyersConfigured = fyersStatus.configured;
+    const fyersAuthorized = fyersStatus.authorized;
+    if (fyersConfigured && !fyersAuthorized) {
+      res.json({ ok: false, error: "FYERS authorization expired; reconnect to resume market data" });
+      return;
+    }
+    if (fyersAuthorized) await refreshFyersQuoteSnapshot(["^NSEI"]);
+    const fyersQuote = getCachedFyersQuote("^NSEI");
+    if (fyersConfigured && !fyersQuote) {
+      res.json({ ok: false, error: "Waiting for a FYERS Nifty 50 quote" });
+      return;
+    }
+    const yahooQuote = fyersConfigured || fyersQuote ? null : await fetchQuote("^NSEI");
+    const price = fyersQuote?.lp ?? yahooQuote?.regularMarketPrice ?? closes[closes.length - 1];
 
     // Helper: compute final EMA value
     function computeEma(data: number[], period: number): number {
@@ -202,9 +250,10 @@ router.get("/market/regime", async (_req, res) => {
     const positionIn52w = range52w > 0 ? parseFloat(((price - low52w) / range52w * 100).toFixed(1)) : 50;
 
     // Day & week change
-    const changePct    = bars.length >= 2
-      ? parseFloat(((price - bars[bars.length - 2].close) / bars[bars.length - 2].close * 100).toFixed(2))
-      : 0;
+    const changePct    = fyersQuote?.chp ?? yahooQuote?.regularMarketChangePercent ??
+      (bars.length >= 2
+        ? parseFloat(((price - bars[bars.length - 2].close) / bars[bars.length - 2].close * 100).toFixed(2))
+        : 0);
     const weekAgoPx    = closes.length >= 6 ? closes[closes.length - 6] : closes[0];
     const weekChangePct = parseFloat(((price - weekAgoPx) / weekAgoPx * 100).toFixed(2));
 
@@ -224,6 +273,8 @@ router.get("/market/regime", async (_req, res) => {
     res.json({
       ok:           true,
       price:        parseFloat(price.toFixed(2)),
+      source:       fyersQuote ? "FYERS" : yahooQuote ? "Yahoo Finance" : "Historical bars",
+      symbol:       "^NSEI",
       ema20:        parseFloat(ema20.toFixed(2)),
       ema50:        parseFloat(ema50.toFixed(2)),
       ema200:       parseFloat(ema200.toFixed(2)),
@@ -241,7 +292,7 @@ router.get("/market/regime", async (_req, res) => {
       low52w,
       positionIn52w,
       sparkline,
-      asOf:         bars[bars.length - 1].date,
+      asOf:         fyersQuote ? new Date(fyersQuote.ts).toISOString() : bars[bars.length - 1].date,
     });
   } catch (err) {
     res.status(500).json({ ok: false, error: "Failed to fetch regime data" });

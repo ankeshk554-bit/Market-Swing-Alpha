@@ -9,6 +9,7 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 export interface RegimeData {
   ok: boolean;
   price: number;
+  source?: string;
   ema20: number;
   ema50: number;
   ema200: number;
@@ -127,7 +128,18 @@ export function MarketRegimeBanner({ showFilter, filterEnabled, onFilterChange }
 
         {/* ── Nifty price block ── */}
         <div className="shrink-0">
-          <div className="text-[10px] text-muted-foreground font-medium uppercase tracking-wide mb-0.5">Nifty 50</div>
+          <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground font-medium uppercase tracking-wide mb-0.5">
+            <span>Nifty 50</span>
+            {data.source && (
+              <span className={`text-[8px] px-1 py-0.5 rounded border ${
+                data.source === "FYERS"
+                  ? "text-emerald-400 border-emerald-500/30 bg-emerald-500/10"
+                  : "text-amber-400 border-amber-500/30 bg-amber-500/10"
+              }`}>
+                {data.source}
+              </span>
+            )}
+          </div>
           <div className="text-xl font-bold font-mono leading-none">
             {data.price.toLocaleString("en-IN")}
           </div>

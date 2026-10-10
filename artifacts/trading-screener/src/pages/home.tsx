@@ -119,7 +119,18 @@ export default function Home() {
           marketOverview?.indices.map((index) => (
             <Card key={index.name}>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                <CardTitle className="text-sm font-medium">{index.name}</CardTitle>
+                <div className="flex items-center gap-2">
+                  <CardTitle className="text-sm font-medium">{index.name}</CardTitle>
+                  {index.source && (
+                    <span className={`text-[8px] px-1 py-0.5 rounded border ${
+                      index.source === "FYERS"
+                        ? "text-emerald-400 border-emerald-500/30 bg-emerald-500/10"
+                        : "text-amber-400 border-amber-500/30 bg-amber-500/10"
+                    }`}>
+                      {index.source}
+                    </span>
+                  )}
+                </div>
                 <Activity className="h-4 w-4 text-muted-foreground" />
               </CardHeader>
               <CardContent>

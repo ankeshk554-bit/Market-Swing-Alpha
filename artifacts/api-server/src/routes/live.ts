@@ -6,14 +6,20 @@ import {
 } from "../lib/shoonya.js";
 import { z } from "zod/v4";
 import { refreshStaleStocks } from "../lib/dataRefresher.js";
-import { getFyersQuote, getFyersStatus, subscribeFyersLive } from "../lib/fyers.js";
+import {
+  getCachedFyersQuote,
+  getFyersQuote,
+  getFyersStatus,
+  refreshFyersQuoteSnapshot,
+  subscribeFyersLive,
+} from "../lib/fyers.js";
 
 const router = Router();
 
 // GET /api/live/status
 router.get("/live/status", (_req, res) => {
   refreshStaleStocks().catch(() => {});
-  res.json(getShoonyaStatus());
+  res.json({ ...getShoonyaStatus(), fyers: getFyersStatus() });
 });
 
 // POST /api/live/connect  — re-trigger login (e.g. from UI)
@@ -26,11 +32,26 @@ router.post("/live/connect", async (_req, res) => {
 router.get("/live/quote/:symbol", async (req, res) => {
   refreshStaleStocks().catch(() => {});
   const symbol = (req.params.symbol ?? "").toUpperCase();
-  const fyersQuote = getFyersQuote(symbol);
-  if (fyersQuote) {
-    res.json(fyersQuote);
+  const fyersStatus = getFyersStatus();
+  if (fyersStatus.configured) {
+    if (!fyersStatus.authorized) {
+      res.status(503).json({ error: "FYERS authorization expired; reconnect to resume live quotes" });
+      return;
+    }
+    await refreshFyersQuoteSnapshot([symbol]);
+    const fyersQuote = getFyersQuote(symbol) ?? getCachedFyersQuote(symbol);
+    if (!fyersQuote) {
+      res.status(503).json({ error: "Waiting for a FYERS quote for this symbol" });
+      return;
+    }
+    res.json({
+      ...fyersQuote,
+      provider: "fyers",
+      isLive: Boolean(getFyersQuote(symbol)),
+    });
     return;
   }
+
   const quote = await getRestQuote(symbol);
   if (!quote) {
     res.status(503).json({ error: "Quote unavailable — check the configured market-data connection" });
@@ -59,19 +80,20 @@ router.get("/live/stream", async (req, res) => {
   send({ type: "status", fyers: getFyersStatus(), shoonya: getShoonyaStatus() });
 
   const unsubFns: (() => void)[] = [];
-  const fyersConnected = getFyersStatus().connected;
+  const fyersStatus = getFyersStatus();
+  const useFyers = fyersStatus.configured;
   const shoonyaConnected = getShoonyaStatus().connected;
 
   for (const sym of symbols) {
-    if (fyersConnected) {
+    if (useFyers && fyersStatus.authorized) {
       const fyersUnsub = subscribeFyersLive(sym, (quote) => {
         send({ type: "quote", provider: "fyers", ...quote });
       });
       if (fyersUnsub) unsubFns.push(fyersUnsub);
     }
-    if (shoonyaConnected) {
+    if (!useFyers && shoonyaConnected) {
       const shoonyaUnsub = await subscribeLive(sym, (quote) => {
-        if (!getFyersStatus().connected) send({ type: "quote", provider: "shoonya", ...quote });
+        send({ type: "quote", provider: "shoonya", ...quote });
       });
       unsubFns.push(shoonyaUnsub);
     }

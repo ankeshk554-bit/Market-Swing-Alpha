@@ -5,7 +5,7 @@ import { fetchQuote, fetchHistoricalBars } from "./yahooFetcher.js";
 import { computeAllIndicators } from "./indicators.js";
 import { detectSignals } from "./signalDetector.js";
 import { logger } from "./logger.js";
-import { getFyersQuote } from "./fyers.js";
+import { getCachedFyersQuote, getFyersQuote, getFyersStatus } from "./fyers.js";
 
 // Cache TTL in ms: 30 minutes for deep cached data (indicators + signals)
 const CACHE_TTL_MS = 30 * 60 * 1000;
@@ -30,12 +30,35 @@ export async function refreshStockData(symbol: string): Promise<void> {
     const primarySignal = detectedSignals[0] ?? null;
 
     // Upsert stock
-    const liveQuote = getFyersQuote(symbol);
-    const currentPrice = liveQuote?.lp ?? quote?.regularMarketPrice ?? bars[bars.length - 1].close;
-    const prevClose = liveQuote?.pc ?? bars[bars.length - 2]?.close ?? currentPrice;
-    const change = liveQuote?.ch ?? quote?.regularMarketChange ?? (currentPrice - prevClose);
-    const changePct = liveQuote?.chp ?? quote?.regularMarketChangePercent ?? ((change / prevClose) * 100);
-    const volume = liveQuote?.v ?? quote?.regularMarketVolume ?? bars[bars.length - 1].volume;
+    const fyersConfigured = getFyersStatus().configured;
+    const liveQuote = getCachedFyersQuote(symbol);
+    const existingRows = fyersConfigured && !liveQuote
+      ? await db
+          .select({
+            currentPrice: stocksTable.currentPrice,
+            change: stocksTable.change,
+            changePct: stocksTable.changePct,
+            volume: stocksTable.volume,
+          })
+          .from(stocksTable)
+          .where(eq(stocksTable.symbol, symbol))
+          .limit(1)
+      : [];
+    const existing = existingRows[0];
+    const currentPrice = liveQuote?.lp ??
+      (fyersConfigured
+        ? existing?.currentPrice ?? bars[bars.length - 1].close
+        : quote?.regularMarketPrice ?? bars[bars.length - 1].close);
+    const prevClose = liveQuote?.pc ??
+      (fyersConfigured
+        ? (existing?.change === null || existing?.change === undefined ? currentPrice : currentPrice - existing.change)
+        : bars[bars.length - 2]?.close ?? currentPrice);
+    const change = liveQuote?.ch ??
+      (fyersConfigured ? existing?.change ?? 0 : quote?.regularMarketChange ?? (currentPrice - prevClose));
+    const changePct = liveQuote?.chp ??
+      (fyersConfigured ? existing?.changePct ?? 0 : quote?.regularMarketChangePercent ?? ((change / prevClose) * 100));
+    const volume = liveQuote?.v ??
+      (fyersConfigured ? existing?.volume ?? 0 : quote?.regularMarketVolume ?? bars[bars.length - 1].volume);
 
     await db.insert(stocksTable).values({
       symbol: stockInfo.symbol,
@@ -152,8 +175,10 @@ export async function refreshStockQuotes(symbol: string): Promise<void> {
   if (!stockInfo) return;
 
   try {
-    // FYERS WebSocket ticks are already persisted as they arrive. Avoid replacing
-    // a fresh live quote with a slower third-party polling quote.
+    // Once FYERS is authorized, live prices stay on the FYERS feed. Do not replace
+    // an absent or delayed FYERS tick with a different broker's quote.
+    if (getFyersStatus().configured) return;
+
     if (getFyersQuote(symbol)) return;
 
     const quote = await fetchQuote(stockInfo.yahooSymbol);

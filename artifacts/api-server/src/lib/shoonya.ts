@@ -366,6 +366,13 @@ export async function subscribeLive(
 
 export function getShoonyaStatus() {
   return {
+    configured: Boolean(
+      process.env.SHOONYA_USER_ID &&
+      process.env.SHOONYA_PASSWORD &&
+      process.env.SHOONYA_VENDOR_CODE &&
+      process.env.SHOONYA_APP_KEY &&
+      process.env.SHOONYA_TOTP_KEY
+    ),
     connected: !!state.susertoken,
     wsReady: state.wsReady,
     userId: state.userId,
